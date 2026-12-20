@@ -10,9 +10,9 @@ import type {
   PositionAnalysis,
 } from '../types/chess'
 import {
-  computeGameAccuracy,
+  computeWazirGameAccuracy,
   extractPgnMetadata,
-  moveAccuracyFromWinLoss,
+  moveAccuracyCp,
   sanitizePgnInput,
   scoreToCpEquivalent,
   scoreToWinProbForColor,
@@ -110,15 +110,19 @@ export async function analyzeFullGame(
   const totalPlies = parsed.moves.length
   const analyzed: AnalyzedMove[] = []
   const sanHistory: string[] = []
+  const whiteCps: number[] = []
+  const moveAccs: number[] = []
   let lastKnownOpening: string | undefined
   let stillInBook = true
 
   const board = new Chess(parsed.initialFen)
+  const firstMover = board.turn()
   let evalBefore: PositionAnalysis = await stockfishService.analyzePosition(
     board.fen(),
     depth,
     2
   )
+  whiteCps.push(scoreToCpEquivalent(evalBefore.score))
 
   if (signal.aborted) {
     throw new Error('ABORTED')
@@ -203,6 +207,10 @@ export async function analyzeFullGame(
       stillInBook = false
     }
 
+    const prevMove = parsed.moves[i - 1]
+    const isRecapture = Boolean(
+      prevMove?.captured && applied.captured && prevMove.to === applied.to
+    )
     const prevClassification = analyzed[i - 1]?.classification
     const clsResult = classifyMove({
       move: applied,
@@ -212,6 +220,7 @@ export async function analyzeFullGame(
       evalAfter,
       isOpeningBook: inBookHere,
       prevClassification,
+      isRecapture,
     })
 
     const bestLineUci = evalBefore.lines[0]?.pv ?? (evalBefore.bestMoveUci ? [evalBefore.bestMoveUci] : [])
@@ -239,7 +248,9 @@ export async function analyzeFullGame(
       applied.color === 'w'
         ? scoreToCpEquivalent(evalAfter.score)
         : -scoreToCpEquivalent(evalAfter.score)
-    const cpLoss = Math.max(0, cpBeforeMover - cpAfterMover)
+    const moveAcc = moveAccuracyCp(cpBeforeMover, cpAfterMover)
+    whiteCps.push(scoreToCpEquivalent(evalAfter.score))
+    moveAccs.push(moveAcc)
 
     const item: AnalyzedMove = {
       ply: i + 1,
@@ -261,7 +272,7 @@ export async function analyzeFullGame(
       winProbBefore: clsResult.winProbBefore,
       winProbAfter: clsResult.winProbAfter,
       winLoss: clsResult.winLoss,
-      accuracy: moveAccuracyFromWinLoss(clsResult.winLoss, cpLoss),
+      accuracy: moveAcc,
       bestMoveUci: evalBefore.bestMoveUci,
       bestMoveSan: evalBefore.bestMoveSan,
       bestLineSan,
@@ -284,14 +295,17 @@ export async function analyzeFullGame(
     evalBefore = evalAfter
   }
 
-  const whiteMoves = analyzed.filter((m) => m.color === 'w')
-  const blackMoves = analyzed.filter((m) => m.color === 'b')
+  const { white, black } = computeWazirGameAccuracy(
+    whiteCps,
+    moveAccs,
+    firstMover
+  )
 
   return {
     moves: analyzed,
     detectedOpening: lastKnownOpening,
-    whiteAccuracy: computeGameAccuracy(whiteMoves),
-    blackAccuracy: computeGameAccuracy(blackMoves),
+    whiteAccuracy: white,
+    blackAccuracy: black,
   }
 }
 

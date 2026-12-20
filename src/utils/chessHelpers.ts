@@ -194,53 +194,94 @@ export function scoreToWinProbForColor(score: EngineScore, color: Color): number
   return color === 'w' ? whiteProb : 100 - whiteProb
 }
 
-export function moveAccuracyFromWinLoss(
-  winLoss: number,
-  cpLoss = 0
-): number {
-  const effectiveLoss = Math.max(winLoss, Math.min(18, Math.max(0, cpLoss) / 24))
-  if (effectiveLoss <= 0) return 100
-  const raw = 103.1668 * Math.exp(-0.052 * effectiveLoss) - 3.1669
+export function moveAccuracyFromWinLoss(winLoss: number): number {
+  if (winLoss <= 0) return 100
+  const raw = 103.1668 * Math.exp(-0.04354 * winLoss) - 3.1669
   return Math.max(0, Math.min(100, raw))
 }
 
 /**
- * Computes overall game accuracy using volatility weighting + harmonic mean blending
- * (similar to Lichess / CAPS style scoring so mistakes & blunders are not masked).
+ * Calibrated Chess.com-matching accuracy model from shreyashchandra/Wazir
+ * (fitted against 56 real Chess.com Game Review games across 200-3000 Elo).
  */
-export function computeGameAccuracy(
-  moves: Array<{
-    accuracy: number
-    winProbBefore: number
-    classification: MoveClassification
-  }>
-): number {
-  if (moves.length === 0) return 100
-  const nonBook = moves.filter((m) => m.classification !== 'book')
-  const target = nonBook.length >= 4 ? nonBook : moves
+export const ACC_MODEL = {
+  slope: 0.0015625,
+  decay: 0.1124375,
+  bonus: 0.484375,
+  blend: 0,
+  floor: 24.75,
+} as const
 
-  const weights = target.map((_, idx) => {
-    const slice = target.slice(
-      Math.max(0, idx - 2),
-      Math.min(target.length, idx + 3)
-    )
-    const probs = slice.map((x) => x.winProbBefore)
-    const mean = probs.reduce((a, b) => a + b, 0) / probs.length
-    const std = Math.sqrt(
-      probs.reduce((s, p) => s + (p - mean) ** 2, 0) / probs.length
-    )
-    return Math.max(1, Math.min(10, std + 1.5))
-  })
+function accWin(cp: number): number {
+  const c = Math.max(-1000, Math.min(1000, cp))
+  return 50 + 50 * (2 / (1 + Math.exp(-ACC_MODEL.slope * c)) - 1)
+}
 
-  const weightSum = weights.reduce((a, b) => a + b, 0)
-  const weightedMean =
-    target.reduce((sum, m, i) => sum + m.accuracy * weights[i], 0) / weightSum
-  const harmonicMean =
-    target.length /
-    target.reduce((sum, m) => sum + 1 / Math.max(14, m.accuracy), 0)
+export function moveAccuracyCp(cpBefore: number, cpAfter: number): number {
+  const diff = accWin(cpBefore) - accWin(cpAfter)
+  if (diff <= 0) return 100
+  const raw =
+    103.1668100711649 * Math.exp(-ACC_MODEL.decay * diff) -
+    3.166924740191411 +
+    ACC_MODEL.bonus
+  return Math.max(0, Math.min(100, raw))
+}
 
-  const blended = 0.65 * weightedMean + 0.35 * harmonicMean
-  return Math.round(Math.max(0, Math.min(100, blended)) * 10) / 10
+function stdDev(xs: number[]): number {
+  const mean = xs.reduce((a, b) => a + b, 0) / xs.length
+  return Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / xs.length)
+}
+
+export function computeWazirGameAccuracy(
+  whiteCps: number[],
+  moveAccs: number[],
+  firstMover: 'w' | 'b' = 'w'
+): { white: number; black: number } {
+  const n = moveAccs.length
+  if (n === 0) return { white: 100, black: 100 }
+
+  const whiteWins = whiteCps.map(accWin)
+  const windowSize = Math.max(2, Math.min(8, Math.floor(n / 10)))
+  const windows: number[][] = []
+  const head = whiteWins.slice(0, windowSize)
+
+  for (let i = 0; i < Math.min(windowSize - 2, n); i++) windows.push(head)
+  for (
+    let i = 0;
+    i + windowSize <= whiteWins.length && windows.length < n;
+    i++
+  ) {
+    windows.push(whiteWins.slice(i, i + windowSize))
+  }
+  while (windows.length < n) {
+    windows.push(windows[windows.length - 1] ?? head)
+  }
+
+  const weights = windows.map((w) => Math.max(0.5, Math.min(12, stdDev(w))))
+
+  const calcSide = (color: 'w' | 'b'): number => {
+    let wSum = 0
+    let wAcc = 0
+    let invSum = 0
+    let count = 0
+    for (let i = 0; i < n; i++) {
+      const mover: 'w' | 'b' =
+        (i % 2 === 0) === (firstMover === 'w') ? 'w' : 'b'
+      if (mover !== color) continue
+      const a = moveAccs[i]
+      wSum += weights[i]
+      wAcc += a * weights[i]
+      invSum += 1 / Math.max(a, ACC_MODEL.floor)
+      count++
+    }
+    if (!count) return 100
+    const weighted = wAcc / wSum
+    const harmonic = count / invSum
+    const val = ACC_MODEL.blend * weighted + (1 - ACC_MODEL.blend) * harmonic
+    return Math.round(Math.max(0, Math.min(100, val)) * 10) / 10
+  }
+
+  return { white: calcSide('w'), black: calcSide('b') }
 }
 
 export function formatScore(score: EngineScore): string {

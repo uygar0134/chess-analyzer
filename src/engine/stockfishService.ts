@@ -6,6 +6,8 @@ import {
   uciLineToSan,
 } from '../utils/chessHelpers'
 
+export type EngineFlavor = 'full' | 'lite'
+
 interface PendingSearch {
   id: number
   fen: string
@@ -17,9 +19,16 @@ interface PendingSearch {
   reject: (err: Error) => void
 }
 
+type DownloadListener = (state: {
+  flavor: EngineFlavor
+  percent: number
+  loading: boolean
+}) => void
+
 class StockfishService {
   private worker: Worker | null = null
   private readyPromise: Promise<void> | null = null
+  private flavor: EngineFlavor = 'full'
   private currentMultiPv = 2
   private activeSearch: PendingSearch | null = null
   private searchCounter = 0
@@ -28,47 +37,126 @@ class StockfishService {
 
   private linesMap = new Map<number, EngineLine>()
   private highestDepth = 0
+  private downloadListeners = new Set<DownloadListener>()
+  private downloadPercent = 0
+  private isDownloading = false
+
+  public getFlavor(): EngineFlavor {
+    return this.flavor
+  }
+
+  public setFlavor(next: EngineFlavor): void {
+    if (this.flavor === next) return
+    this.stopActive()
+    if (this.worker) {
+      this.worker.terminate()
+      this.worker = null
+    }
+    this.readyPromise = null
+    this.activeSearch = null
+    this.flavor = next
+    this.downloadPercent = 0
+    this.isDownloading = false
+    this.emitDownload()
+  }
+
+  public onDownloadChange(listener: DownloadListener): () => void {
+    this.downloadListeners.add(listener)
+    listener({
+      flavor: this.flavor,
+      percent: this.downloadPercent,
+      loading: this.isDownloading,
+    })
+    return () => {
+      this.downloadListeners.delete(listener)
+    }
+  }
+
+  private emitDownload() {
+    for (const l of this.downloadListeners) {
+      l({
+        flavor: this.flavor,
+        percent: this.downloadPercent,
+        loading: this.isDownloading,
+      })
+    }
+  }
 
   private ensureInit(): Promise<void> {
     if (this.readyPromise) return this.readyPromise
+
+    const activeFlavor = this.flavor
+    this.isDownloading = true
+    this.downloadPercent = 0
+    this.emitDownload()
 
     this.readyPromise = new Promise<void>((resolve, reject) => {
       try {
         const baseUrl = import.meta.env.BASE_URL || './'
         const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
-        const workerUrl = `${normalizedBase}stockfish/stockfish-19-lite-single.js`
-        this.worker = new Worker(workerUrl)
+        const workerFile =
+          activeFlavor === 'full'
+            ? 'stockfish-full-worker.js'
+            : 'stockfish-19-lite-single.js'
+        const workerUrl = `${normalizedBase}stockfish/${workerFile}`
+        const worker = new Worker(workerUrl)
+        this.worker = worker
 
         let uciOk = false
         let resolved = false
 
-        const onInitMessage = (ev: MessageEvent<string>) => {
+        const onInitMessage = (ev: MessageEvent<unknown>) => {
+          if (
+            ev.data &&
+            typeof ev.data === 'object' &&
+            '__downloadProgress' in ev.data
+          ) {
+            const p = Number(
+              (ev.data as { __downloadProgress: number }).__downloadProgress
+            )
+            this.downloadPercent = Math.max(0, Math.min(1, p))
+            this.emitDownload()
+            return
+          }
+
           const line = typeof ev.data === 'string' ? ev.data : String(ev.data)
           if (!uciOk && line.includes('uciok')) {
             uciOk = true
-            this.worker?.postMessage('setoption name Hash value 32')
-            this.worker?.postMessage(`setoption name MultiPV value ${this.currentMultiPv}`)
-            this.worker?.postMessage('isready')
+            const hashMb = activeFlavor === 'full' ? 128 : 32
+            worker.postMessage(`setoption name Hash value ${hashMb}`)
+            worker.postMessage(`setoption name MultiPV value ${this.currentMultiPv}`)
+            worker.postMessage('isready')
             return
           }
           if (uciOk && !resolved && line.includes('readyok')) {
             resolved = true
-            this.worker?.removeEventListener('message', onInitMessage)
-            this.worker?.addEventListener('message', this.handleMessage)
+            this.isDownloading = false
+            this.downloadPercent = 1
+            this.emitDownload()
+            worker.removeEventListener('message', onInitMessage)
+            worker.addEventListener('message', this.handleMessage)
             resolve()
           }
         }
 
-        this.worker.addEventListener('message', onInitMessage)
-        this.worker.addEventListener('error', (err) => {
+        worker.addEventListener('message', onInitMessage)
+        worker.addEventListener('error', (err) => {
           if (!resolved) {
+            this.isDownloading = false
+            this.emitDownload()
             this.readyPromise = null
-            reject(new Error(err.message || 'Stockfish motoru başlatılamadı'))
+            reject(
+              new Error(
+                err.message || 'Stockfish motoru yüklenemedi'
+              )
+            )
           }
         })
 
-        this.worker.postMessage('uci')
+        worker.postMessage('uci')
       } catch (err) {
+        this.isDownloading = false
+        this.emitDownload()
         this.readyPromise = null
         reject(err instanceof Error ? err : new Error(String(err)))
       }
@@ -77,13 +165,18 @@ class StockfishService {
     return this.readyPromise
   }
 
-  private handleMessage = (ev: MessageEvent<string>) => {
+  private handleMessage = (ev: MessageEvent<unknown>) => {
+    if (
+      ev.data &&
+      typeof ev.data === 'object' &&
+      '__downloadProgress' in ev.data
+    ) {
+      return
+    }
     const line = typeof ev.data === 'string' ? ev.data : String(ev.data)
     const search = this.activeSearch
     if (!search) return
 
-    // If search was aborted, consume messages until its bestmove arrives
-    // so the next queued search never receives leftover info/bestmove lines!
     if (search.aborted) {
       if (line.startsWith('bestmove ')) {
         this.activeSearch = null

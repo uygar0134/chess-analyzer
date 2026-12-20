@@ -17,6 +17,7 @@ export interface ClassifyParams {
   evalAfter: PositionAnalysis
   isOpeningBook: boolean
   prevClassification?: MoveClassification
+  isRecapture?: boolean
 }
 
 /**
@@ -94,6 +95,7 @@ export function classifyMove(params: ClassifyParams): {
     evalAfter,
     isOpeningBook,
     prevClassification,
+    isRecapture = false,
   } = params
 
   const color = move.color
@@ -145,17 +147,16 @@ export function classifyMove(params: ClassifyParams): {
     }
   }
 
-  // Check gap between 1st and 2nd best engine move for Great (!)
+  // Check gap between 1st and 2nd best engine move for Great (!) (skip obvious recaptures)
   const line1 = evalBefore.lines[0]
   const line2 = evalBefore.lines[1]
   const isEngineTop = playedUci === bestMoveUci || winLoss <= 0.7
 
-  if (isEngineTop && line1 && line2) {
+  if (isEngineTop && !isRecapture && line1 && line2) {
     const wp1 = scoreToWinProbForColor(line1.score, color)
     const wp2 = scoreToWinProbForColor(line2.score, color)
     const secondGap = wp1 - wp2
-    // Only move that holds or wins the game (huge gap to 2nd best)
-    if (secondGap >= 14 && wp1 >= 42 && wp2 <= 62) {
+    if (secondGap >= 14 && wp1 >= 38 && wp2 <= 65) {
       return {
         classification: 'great',
         winProbBefore,

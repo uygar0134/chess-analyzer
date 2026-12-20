@@ -42,6 +42,7 @@ interface ChessBoardProps {
   orientation: 'w' | 'b'
   theme: BoardTheme
   lastMove?: { from: string; to: string } | null
+  lastMoveClassification?: MoveClassification | null
   moveBadge?: { square: string; classification: MoveClassification } | null
   arrows?: BoardArrow[]
   interactive?: boolean
@@ -95,6 +96,7 @@ export function ChessBoard({
   orientation,
   theme,
   lastMove,
+  lastMoveClassification,
   moveBadge,
   arrows = [],
   interactive = true,
@@ -330,14 +332,18 @@ export function ChessBoard({
                   interactive ? 'cursor-pointer' : ''
                 }`}
               >
-                {/* Last Move or Selected Tint */}
+                {/* Last Move or Selected Tint (Chess.com classification-tinted highlight!) */}
                 {(isLastFrom || isLastTo || isSelected) && (
                   <div
                     className="absolute inset-0 pointer-events-none"
                     style={{
                       backgroundColor: isSelected
-                        ? 'rgba(255, 213, 0, 0.48)'
-                        : 'rgba(246, 246, 105, 0.44)',
+                        ? 'rgba(255, 213, 0, 0.5)'
+                        : lastMoveClassification === 'brilliant'
+                          ? 'rgba(27, 172, 166, 0.48)'
+                          : lastMoveClassification === 'blunder'
+                            ? 'rgba(202, 52, 49, 0.42)'
+                            : 'rgba(246, 246, 105, 0.46)',
                     }}
                   />
                 )}
@@ -376,9 +382,9 @@ export function ChessBoard({
                   </span>
                 )}
 
-                {/* Piece */}
+                {/* Piece — full Chess.com 94% square fill */}
                 {piece && !isHiddenDuringDrag && (
-                  <div className="relative z-10 w-[86%] h-[86%] pointer-events-none">
+                  <div className="relative z-10 w-[94%] h-[94%] pointer-events-none">
                     <ChessPiece type={piece.type} color={piece.color} />
                   </div>
                 )}

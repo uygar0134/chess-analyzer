@@ -8,6 +8,7 @@ import {
   ChevronsRight,
   ClipboardPaste,
   Cpu,
+  Download,
   FileCode2,
   Loader2,
   Pause,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChessBoard, type BoardArrow, type BoardTheme } from './components/ChessBoard'
+import { ChessPiece } from './components/ChessPiece'
 import { CoachPanel } from './components/CoachPanel'
 import { EvalBar } from './components/EvalBar'
 import { EvalChart } from './components/EvalChart'
@@ -37,7 +39,7 @@ import {
   parsePgnGame,
   validateFenString,
 } from './engine/gameAnalyzer'
-import { stockfishService } from './engine/stockfishService'
+import { type EngineFlavor, stockfishService } from './engine/stockfishService'
 import type {
   AnalyzedMove,
   EngineScore,
@@ -47,7 +49,8 @@ import type {
   SandboxStep,
 } from './types/chess'
 import {
-  moveAccuracyFromWinLoss,
+  moveAccuracyCp,
+  scoreToCpEquivalent,
   uciLineToSan,
   uciToMoveObj,
 } from './utils/chessHelpers'
@@ -57,21 +60,81 @@ const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
 
 type SidebarTab = 'review' | 'summary' | 'import'
 
+const MATERIAL_VALUES: Record<PieceSymbol, number> = {
+  p: 1,
+  n: 3,
+  b: 3,
+  r: 5,
+  q: 9,
+  k: 0,
+}
+
+const INITIAL_COUNTS: Record<'p' | 'n' | 'b' | 'r' | 'q', number> = {
+  p: 8,
+  n: 2,
+  b: 2,
+  r: 2,
+  q: 1,
+}
+
+function getCapturedSummary(fen: string) {
+  try {
+    const chess = new Chess(fen)
+    const onBoard = {
+      w: { p: 0, n: 0, b: 0, r: 0, q: 0 },
+      b: { p: 0, n: 0, b: 0, r: 0, q: 0 },
+    }
+    let wMat = 0
+    let bMat = 0
+
+    for (const row of chess.board()) {
+      for (const cell of row) {
+        if (!cell || cell.type === 'k') continue
+        onBoard[cell.color][cell.type]++
+        if (cell.color === 'w') wMat += MATERIAL_VALUES[cell.type]
+        else bMat += MATERIAL_VALUES[cell.type]
+      }
+    }
+
+    const buildCaptured = (victimColor: 'w' | 'b') => {
+      const order: Array<'q' | 'r' | 'b' | 'n' | 'p'> = ['q', 'r', 'b', 'n', 'p']
+      const list: Array<'q' | 'r' | 'b' | 'n' | 'p'> = []
+      for (const type of order) {
+        const diff = Math.max(0, INITIAL_COUNTS[type] - onBoard[victimColor][type])
+        for (let i = 0; i < diff; i++) list.push(type)
+      }
+      return list
+    }
+
+    return {
+      // White captured Black's missing pieces
+      capturedByWhite: buildCaptured('b'),
+      // Black captured White's missing pieces
+      capturedByBlack: buildCaptured('w'),
+      whiteLead: wMat - bMat,
+    }
+  } catch {
+    return { capturedByWhite: [], capturedByBlack: [], whiteLead: 0 }
+  }
+}
+
 export function App() {
-  // Input & Mode state
   const [inputMode, setInputMode] = useState<InputMode>('pgn')
   const [rawInput, setRawInput] = useState<string>('')
   const [depth, setDepth] = useState<number>(13)
+  const [engineFlavor, setEngineFlavor] = useState<EngineFlavor>('full')
+  const [engineDownload, setEngineDownload] = useState<{
+    loading: boolean
+    percent: number
+  }>({ loading: false, percent: 0 })
   const [activeTab, setActiveTab] = useState<SidebarTab>('import')
   const [inputError, setInputError] = useState<string | null>(null)
 
-  // Board preferences
   const [orientation, setOrientation] = useState<'w' | 'b'>('w')
   const [boardTheme, setBoardTheme] = useState<BoardTheme>('green')
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true)
   const [showBestMoveArrow, setShowBestMoveArrow] = useState<boolean>(true)
 
-  // PGN game analysis state
   const [initialFen, setInitialFen] = useState<string>(START_FEN)
   const [metadata, setMetadata] = useState<GameMetadata>({
     white: 'Beyaz',
@@ -83,7 +146,6 @@ export function App() {
   const [blackAccuracy, setBlackAccuracy] = useState<number>(0)
   const [detectedOpening, setDetectedOpening] = useState<string | undefined>()
 
-  // Analysis progress state
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false)
   const [progress, setProgress] = useState<{ done: number; total: number }>({
     done: 0,
@@ -91,17 +153,26 @@ export function App() {
   })
   const abortRef = useRef<{ aborted: boolean }>({ aborted: false })
 
-  // Single FEN analysis state
   const [fenTarget, setFenTarget] = useState<string>(START_FEN)
   const [fenAnalysis, setFenAnalysis] = useState<PositionAnalysis | null>(null)
 
-  // Interactive Sandbox / Free Exploration history state
   const [sandboxSteps, setSandboxSteps] = useState<SandboxStep[]>([])
   const [sandboxIndex, setSandboxIndex] = useState<number>(0)
   const [isSandboxAnalyzing, setIsSandboxAnalyzing] = useState<boolean>(false)
   const sandboxReqRef = useRef<number>(0)
   const playbackTimerRef = useRef<number | null>(null)
   const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false)
+
+  useEffect(() => {
+    return stockfishService.onDownloadChange((st) => {
+      setEngineDownload({ loading: st.loading, percent: st.percent })
+    })
+  }, [])
+
+  const handleEngineFlavorChange = (next: EngineFlavor) => {
+    setEngineFlavor(next)
+    stockfishService.setFlavor(next)
+  }
 
   const isSandbox = sandboxSteps.length > 0
 
@@ -120,7 +191,6 @@ export function App() {
     setIsSandboxAnalyzing(false)
   }, [clearLinePlayback])
 
-  // Current board state derived from mode + ply + sandbox
   const currentMove =
     inputMode === 'pgn' && currentPly > 0
       ? analyzedMoves[currentPly - 1] ?? null
@@ -134,6 +204,8 @@ export function App() {
     if (currentMove) return currentMove.fenAfter
     return initialFen
   }, [activeSandboxStep, inputMode, fenTarget, currentMove, initialFen])
+
+  const capturedSummary = useMemo(() => getCapturedSummary(activeFen), [activeFen])
 
   const activeScore: EngineScore = useMemo(() => {
     if (activeSandboxStep) {
@@ -250,11 +322,9 @@ export function App() {
     showBestMoveArrow,
   ])
 
-  // Play distinct sound for an analyzed move
   const triggerMoveSound = useCallback(
     (m: AnalyzedMove | null) => {
       if (!m) return
-      // Play physical board sound for captures/checks alongside or via classification cues
       if (m.classification === 'good' || m.classification === 'excellent') {
         if (m.san.includes('+') || m.san.includes('#')) {
           playChessSound('check', soundEnabled)
@@ -301,7 +371,6 @@ export function App() {
     [sandboxSteps, clearLinePlayback, triggerMoveSound, soundEnabled]
   )
 
-  // Keyboard navigation (works in both PGN mode & Sandbox mode!)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -346,7 +415,6 @@ export function App() {
     goToPly,
   ])
 
-  // Auto-play timer for PGN review
   useEffect(() => {
     if (!isAutoPlaying || inputMode !== 'pgn' || isSandbox) return
     if (currentPly >= analyzedMoves.length) {
@@ -368,14 +436,12 @@ export function App() {
     triggerMoveSound,
   ])
 
-  // Stop running analysis
   const handleStopAnalysis = () => {
     abortRef.current.aborted = true
     stockfishService.stopActive()
     setIsAnalyzing(false)
   }
 
-  // Start PGN or FEN analysis
   const handleRunAnalysis = async (
     overrideText?: string,
     overrideMode?: InputMode
@@ -424,7 +490,6 @@ export function App() {
       return
     }
 
-    // PGN Mode
     try {
       const parsed = parsePgnGame(textToUse)
       setInputMode('pgn')
@@ -476,7 +541,6 @@ export function App() {
     }
   }
 
-  // Handle user making instant exploration moves on the board with live classification & coach
   const handleUserMove = async (
     from: Square,
     to: Square,
@@ -485,7 +549,6 @@ export function App() {
     clearLinePlayback()
     setIsAutoPlaying(false)
 
-    // Determine the starting board state & cached evaluation for this step
     let baseSteps = sandboxSteps
     let baseIdx = sandboxIndex
     let cachedBeforeEval: PositionAnalysis | undefined
@@ -539,7 +602,6 @@ export function App() {
       },
     ]
 
-    // Instant UI update & immediate wood tap sound
     setSandboxSteps(nextSteps)
     setSandboxIndex(newStepIndex)
     if (activeTab !== 'review') {
@@ -554,7 +616,6 @@ export function App() {
 
     if (isAnalyzing) return
 
-    // Evaluate & classify asynchronously without blocking UI interaction
     const reqId = ++sandboxReqRef.current
     setIsSandboxAnalyzing(true)
     stockfishService.stopActive()
@@ -573,8 +634,9 @@ export function App() {
       )
       if (sandboxReqRef.current !== reqId) return
 
-      // Detect opening if starting from initial standard position
-      const sanHistory = nextSteps.slice(1).map((s) => s.move?.san ?? s.pendingMove?.san ?? '')
+      const sanHistory = nextSteps
+        .slice(1)
+        .map((s) => s.move?.san ?? s.pendingMove?.san ?? '')
       const inBookHere =
         baseSteps[0].fen === START_FEN &&
         newStepIndex <= 16 &&
@@ -584,7 +646,13 @@ export function App() {
           ? detectOpeningBySanHistory(sanHistory)
           : null
 
-      const prevClassification = truncated[baseIdx]?.move?.classification
+      const prevStepMove = truncated[baseIdx]?.move
+      const isRecapture = Boolean(
+        prevStepMove?.captured &&
+          applied.captured &&
+          prevStepMove.to === applied.to
+      )
+      const prevClassification = prevStepMove?.classification
       const clsResult = classifyMove({
         move: applied,
         fenBefore: prevFen,
@@ -593,6 +661,7 @@ export function App() {
         evalAfter,
         isOpeningBook: inBookHere,
         prevClassification,
+        isRecapture,
       })
 
       const bestLineUci =
@@ -611,6 +680,15 @@ export function App() {
         openingName: openingMatch?.name,
         bestLineSan,
       })
+
+      const cpBeforeMover =
+        applied.color === 'w'
+          ? scoreToCpEquivalent(evalBefore.score)
+          : -scoreToCpEquivalent(evalBefore.score)
+      const cpAfterMover =
+        applied.color === 'w'
+          ? scoreToCpEquivalent(evalAfter.score)
+          : -scoreToCpEquivalent(evalAfter.score)
 
       const analyzedSandboxMove: AnalyzedMove = {
         ply: newStepIndex,
@@ -632,7 +710,7 @@ export function App() {
         winProbBefore: clsResult.winProbBefore,
         winProbAfter: clsResult.winProbAfter,
         winLoss: clsResult.winLoss,
-        accuracy: moveAccuracyFromWinLoss(clsResult.winLoss),
+        accuracy: moveAccuracyCp(cpBeforeMover, cpAfterMover),
         bestMoveUci: evalBefore.bestMoveUci,
         bestMoveSan: evalBefore.bestMoveSan,
         bestLineSan,
@@ -664,11 +742,17 @@ export function App() {
       )
       setIsSandboxAnalyzing(false)
 
-      // Play distinct Chess.com classification cue for notable classifications
       if (
-        ['brilliant', 'great', 'best', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'].includes(
-          clsResult.classification
-        )
+        [
+          'brilliant',
+          'great',
+          'best',
+          'book',
+          'inaccuracy',
+          'mistake',
+          'miss',
+          'blunder',
+        ].includes(clsResult.classification)
       ) {
         playClassificationSound(clsResult.classification, soundEnabled)
       }
@@ -679,7 +763,6 @@ export function App() {
     }
   }
 
-  // Promote Sandbox variation directly into Full Game Review (EvalChart + MoveList + SummaryTab)
   const handlePromoteSandboxToAnalysis = () => {
     if (sandboxSteps.length <= 1) return
     const startFen = sandboxSteps[0].fen
@@ -700,12 +783,14 @@ export function App() {
       headers.push(`[FEN "${startFen}"]`)
     }
 
-    const generatedPgn = `${headers.join('\n')}\n\n${chess.pgn({ maxWidth: 0 }).replace(/^\[.*\]\s*\n?/gm, '').trim()}`
+    const generatedPgn = `${headers.join('\n')}\n\n${chess
+      .pgn({ maxWidth: 0 })
+      .replace(/^\[.*\]\s*\n?/gm, '')
+      .trim()}`
     setRawInput(generatedPgn)
     handleRunAnalysis(generatedPgn, 'pgn')
   }
 
-  // Step-by-step animated playback of engine's best continuation
   const handlePlayBestContinuation = (fenStart: string, pvUci: string[]) => {
     if (!pvUci.length) return
     clearLinePlayback()
@@ -772,10 +857,25 @@ export function App() {
     playbackTimerRef.current = window.setTimeout(stepNext, 160)
   }
 
+  const topColor: 'w' | 'b' = orientation === 'w' ? 'b' : 'w'
+  const bottomColor: 'w' | 'b' = orientation
   const topPlayerName = orientation === 'w' ? metadata.black : metadata.white
   const topPlayerElo = orientation === 'w' ? metadata.blackElo : metadata.whiteElo
   const bottomPlayerName = orientation === 'w' ? metadata.white : metadata.black
   const bottomPlayerElo = orientation === 'w' ? metadata.whiteElo : metadata.blackElo
+
+  const topCaptured =
+    topColor === 'w'
+      ? capturedSummary.capturedByWhite
+      : capturedSummary.capturedByBlack
+  const bottomCaptured =
+    bottomColor === 'w'
+      ? capturedSummary.capturedByWhite
+      : capturedSummary.capturedByBlack
+  const topLead =
+    topColor === 'w' ? capturedSummary.whiteLead : -capturedSummary.whiteLead
+  const bottomLead =
+    bottomColor === 'w' ? capturedSummary.whiteLead : -capturedSummary.whiteLead
 
   const showNavBar = isSandbox || (inputMode === 'pgn' && analyzedMoves.length > 0)
   const navAtStart = isSandbox ? sandboxIndex === 0 : currentPly === 0
@@ -783,11 +883,30 @@ export function App() {
     ? sandboxIndex >= sandboxSteps.length - 1
     : currentPly >= analyzedMoves.length
 
+  const renderCapturedStrip = (
+    pieces: Array<'q' | 'r' | 'b' | 'n' | 'p'>,
+    victimColor: 'w' | 'b',
+    lead: number
+  ) => (
+    <div className="flex items-center gap-0.5 min-h-[16px]">
+      {pieces.map((p, idx) => (
+        <div key={`${p}-${idx}`} className="w-3.5 h-3.5 -ml-0.5 first:ml-0 opacity-90">
+          <ChessPiece type={p} color={victimColor} />
+        </div>
+      ))}
+      {lead > 0 && (
+        <span className="ml-1 text-[11px] font-bold text-neutral-400">
+          +{lead}
+        </span>
+      )}
+    </div>
+  )
+
   return (
-    <div className="min-h-screen bg-[#1b1a18] text-[#eceae6] flex flex-col">
-      {/* Top Navbar */}
-      <header className="border-b border-white/10 bg-[#161513]/95 backdrop-blur sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-3">
+    <div className="min-h-screen bg-[#302e2b] text-[#eceae6] flex flex-col">
+      {/* Top Navbar (Chess.com dark header) */}
+      <header className="border-b border-black/30 bg-[#262421]/95 backdrop-blur sticky top-0 z-40">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-13 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[#81b64c] text-[#141311] flex items-center justify-center font-black text-lg shadow-sm shrink-0">
               ♞
@@ -797,17 +916,32 @@ export function App() {
                 Satranç Analiz
               </h1>
               <p className="text-[10px] sm:text-[11px] text-neutral-400 truncate">
-                Stockfish 19 WASM • Türkçe Taktik Koç
+                {engineFlavor === 'full'
+                  ? 'Stockfish 19 Tam NNUE • Türkçe Koç'
+                  : 'Stockfish 19 Hızlı (Lite) • Türkçe Koç'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
             <select
+              value={engineFlavor}
+              onChange={(e) =>
+                handleEngineFlavorChange(e.target.value as EngineFlavor)
+              }
+              aria-label="Motor Kalitesi"
+              title="Motor Sürümü"
+              className="hidden sm:block bg-[#1e1d1a] border border-white/10 text-xs text-neutral-200 rounded-lg px-2 py-1.5 focus:outline-none focus:border-[#81b64c] cursor-pointer"
+            >
+              <option value="full">SF 19 Tam NNUE (En Güçlü)</option>
+              <option value="lite">SF 19 Hızlı (1.8 MB)</option>
+            </select>
+
+            <select
               value={boardTheme}
               onChange={(e) => setBoardTheme(e.target.value as BoardTheme)}
               aria-label="Tahta Teması"
-              className="bg-[#262522] border border-white/10 text-xs text-neutral-200 rounded-lg px-2 py-1.5 focus:outline-none focus:border-[#81b64c] cursor-pointer"
+              className="bg-[#1e1d1a] border border-white/10 text-xs text-neutral-200 rounded-lg px-2 py-1.5 focus:outline-none focus:border-[#81b64c] cursor-pointer"
             >
               <option value="green">Yeşil Tahta</option>
               <option value="wood">Ahşap Tahta</option>
@@ -818,7 +952,7 @@ export function App() {
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
               title={soundEnabled ? 'Sesi Kapat' : 'Sesi Aç'}
-              className="p-2 rounded-lg bg-[#262522] hover:bg-[#32302c] border border-white/10 text-neutral-300 transition-colors cursor-pointer"
+              className="p-2 rounded-lg bg-[#1e1d1a] hover:bg-[#3a3733] border border-white/10 text-neutral-300 transition-colors cursor-pointer"
             >
               {soundEnabled ? (
                 <Volume2 className="w-4 h-4" />
@@ -831,7 +965,7 @@ export function App() {
               type="button"
               onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
               title="Tahtayı Çevir (F)"
-              className="p-2 rounded-lg bg-[#262522] hover:bg-[#32302c] border border-white/10 text-neutral-300 transition-colors cursor-pointer"
+              className="p-2 rounded-lg bg-[#1e1d1a] hover:bg-[#3a3733] border border-white/10 text-neutral-300 transition-colors cursor-pointer"
             >
               <ArrowLeftRight className="w-4 h-4" />
             </button>
@@ -849,19 +983,19 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Content Grid */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-5 py-4 lg:py-6 grid grid-cols-1 lg:grid-cols-[minmax(320px,560px)_1fr] gap-5 items-start">
-        {/* LEFT COLUMN: EvalBar + Board + Player Strips + Controls */}
-        <div className="flex flex-col gap-2.5 w-full max-w-[560px] mx-auto lg:mx-0">
-          {/* Top Player Bar */}
-          <div className="flex items-center justify-between px-1">
+      {/* Main Content Grid — Large Chess.com-proportioned Board + Sleek Review Sidebar */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-2.5 sm:px-5 py-3 lg:py-4 grid grid-cols-1 lg:grid-cols-[minmax(0,min(calc(100vh-132px),740px))_minmax(360px,460px)] lg:justify-center gap-4 lg:gap-6 items-start">
+        {/* LEFT COLUMN: Top Player + EvalBar + Board + Bottom Player + Controls */}
+        <div className="flex flex-col gap-2 w-full max-w-[min(calc(100vh-132px),740px)] mx-auto lg:mx-0">
+          {/* Top Player Strip */}
+          <div className="flex items-center justify-between px-1 min-h-[28px]">
             <div className="flex items-center gap-2 min-w-0">
               <span
-                className={`w-3.5 h-3.5 rounded-sm border border-white/20 shrink-0 ${
-                  orientation === 'w' ? 'bg-[#252421]' : 'bg-[#ecebe7]'
+                className={`w-4 h-4 rounded-[3px] border border-white/20 shrink-0 ${
+                  orientation === 'w' ? 'bg-[#1e1d1a]' : 'bg-[#ecebe7]'
                 }`}
               />
-              <span className="text-xs sm:text-sm font-bold text-neutral-100 truncate">
+              <span className="text-xs sm:text-sm font-bold text-white truncate">
                 {inputMode === 'fen' && !isSandbox
                   ? 'Pozisyon İncelemesi'
                   : isSandbox
@@ -869,23 +1003,30 @@ export function App() {
                     : topPlayerName}
               </span>
               {!isSandbox && inputMode === 'pgn' && topPlayerElo && (
-                <span className="text-xs text-neutral-500 font-mono-chess">
+                <span className="text-xs text-neutral-400 font-mono-chess">
                   ({topPlayerElo})
                 </span>
               )}
+              {renderCapturedStrip(
+                topCaptured,
+                topColor === 'w' ? 'b' : 'w',
+                topLead
+              )}
             </div>
             {(isAnalyzing || isSandboxAnalyzing) && (
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#81b64c]">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#81b64c] shrink-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                {isAnalyzing && inputMode === 'pgn'
-                  ? `Analiz: ${progress.done}/${progress.total}`
-                  : 'Stockfish Hesaplıyor...'}
+                {engineDownload.loading
+                  ? `Motor %${Math.round(engineDownload.percent * 100)}`
+                  : isAnalyzing && inputMode === 'pgn'
+                    ? `${progress.done}/${progress.total}`
+                    : 'Hesaplıyor...'}
               </div>
             )}
           </div>
 
           {/* EvalBar + ChessBoard */}
-          <div className="flex items-stretch gap-2.5">
+          <div className="flex items-stretch gap-2">
             <EvalBar score={activeScore} orientation={orientation} />
             <div className="flex-1 min-w-0">
               <ChessBoard
@@ -893,6 +1034,7 @@ export function App() {
                 orientation={orientation}
                 theme={boardTheme}
                 lastMove={activeLastMove}
+                lastMoveClassification={activeBadge?.classification ?? null}
                 moveBadge={activeBadge}
                 arrows={boardArrows}
                 interactive
@@ -901,15 +1043,15 @@ export function App() {
             </div>
           </div>
 
-          {/* Bottom Player Bar */}
-          <div className="flex items-center justify-between px-1">
+          {/* Bottom Player Strip */}
+          <div className="flex items-center justify-between px-1 min-h-[28px]">
             <div className="flex items-center gap-2 min-w-0">
               <span
-                className={`w-3.5 h-3.5 rounded-sm border border-white/20 shrink-0 ${
-                  orientation === 'w' ? 'bg-[#ecebe7]' : 'bg-[#252421]'
+                className={`w-4 h-4 rounded-[3px] border border-white/20 shrink-0 ${
+                  orientation === 'w' ? 'bg-[#ecebe7]' : 'bg-[#1e1d1a]'
                 }`}
               />
-              <span className="text-xs sm:text-sm font-bold text-neutral-100 truncate">
+              <span className="text-xs sm:text-sm font-bold text-white truncate">
                 {inputMode === 'fen' || isSandbox
                   ? activeFen.split(' ')[1] === 'b'
                     ? 'Sıra: Siyah'
@@ -917,9 +1059,14 @@ export function App() {
                   : bottomPlayerName}
               </span>
               {!isSandbox && inputMode === 'pgn' && bottomPlayerElo && (
-                <span className="text-xs text-neutral-500 font-mono-chess">
+                <span className="text-xs text-neutral-400 font-mono-chess">
                   ({bottomPlayerElo})
                 </span>
+              )}
+              {renderCapturedStrip(
+                bottomCaptured,
+                bottomColor === 'w' ? 'b' : 'w',
+                bottomLead
               )}
             </div>
 
@@ -935,21 +1082,19 @@ export function App() {
             )}
           </div>
 
-          {/* Navigation Controls (works in both PGN mode & Sandbox mode!) */}
+          {/* Navigation Controls (PGN & Sandbox modes) */}
           {showNavBar && (
             <div
               className={`grid ${
                 isSandbox ? 'grid-cols-4' : 'grid-cols-5'
-              } gap-1.5 pt-1`}
+              } gap-1.5 pt-0.5`}
             >
               <button
                 type="button"
-                onClick={() =>
-                  isSandbox ? goToSandboxIndex(0) : goToPly(0)
-                }
+                onClick={() => (isSandbox ? goToSandboxIndex(0) : goToPly(0))}
                 disabled={navAtStart}
                 title="Başa Dön (Home)"
-                className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
+                className="h-10 rounded-lg bg-[#262421] hover:bg-[#383531] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
                 <ChevronsLeft className="w-5 h-5" />
               </button>
@@ -962,7 +1107,7 @@ export function App() {
                 }
                 disabled={navAtStart}
                 title="Önceki Hamle (Sol Ok)"
-                className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
+                className="h-10 rounded-lg bg-[#262421] hover:bg-[#383531] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
@@ -972,7 +1117,7 @@ export function App() {
                   type="button"
                   onClick={() => setIsAutoPlaying((p) => !p)}
                   title={isAutoPlaying ? 'Duraklat' : 'Otomatik Oynat'}
-                  className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] flex items-center justify-center border border-white/8 transition-colors cursor-pointer"
+                  className="h-10 rounded-lg bg-[#262421] hover:bg-[#383531] flex items-center justify-center border border-white/8 transition-colors cursor-pointer"
                 >
                   {isAutoPlaying ? (
                     <Pause className="w-4 h-4 text-[#81b64c]" />
@@ -991,7 +1136,7 @@ export function App() {
                 }
                 disabled={navAtEnd}
                 title="Sonraki Hamle (Sağ Ok)"
-                className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
+                className="h-10 rounded-lg bg-[#262421] hover:bg-[#383531] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
@@ -1004,7 +1149,7 @@ export function App() {
                 }
                 disabled={navAtEnd}
                 title="Sona Git (End)"
-                className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
+                className="h-10 rounded-lg bg-[#262421] hover:bg-[#383531] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
                 <ChevronsRight className="w-5 h-5" />
               </button>
@@ -1012,15 +1157,44 @@ export function App() {
           )}
         </div>
 
-        {/* RIGHT COLUMN: Tabs + Coach + Chart + Move List + Import */}
+        {/* RIGHT COLUMN: Sidebar */}
         <div className="flex flex-col gap-3 min-w-0 w-full">
-          {/* Progress Bar when analyzing */}
-          {isAnalyzing && inputMode === 'pgn' && (
-            <div className="rounded-xl bg-[#262522] border border-[#81b64c]/35 p-3 space-y-2">
+          {/* Full Engine Download Banner (only on initial ~95 MB WASM fetch) */}
+          {engineDownload.loading && engineFlavor === 'full' && (
+            <div className="rounded-xl bg-[#262421] border border-sky-500/40 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-neutral-100 flex items-center gap-2">
+                  <Download className="w-4 h-4 text-sky-400 animate-bounce" />
+                  Stockfish 19 Tam NNUE indiriliyor (%
+                  {Math.round(engineDownload.percent * 100)})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleEngineFlavorChange('lite')}
+                  className="text-[11px] font-bold px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-neutral-200 cursor-pointer"
+                >
+                  Hızlı Lite&apos;a Geç
+                </button>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-black/40 overflow-hidden">
+                <div
+                  className="h-full bg-sky-400 transition-all duration-150"
+                  style={{ width: `${Math.round(engineDownload.percent * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Analysis Progress Bar */}
+          {isAnalyzing && inputMode === 'pgn' && !engineDownload.loading && (
+            <div className="rounded-xl bg-[#262421] border border-[#81b64c]/35 p-3 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-neutral-200 flex items-center gap-2">
                   <Cpu className="w-4 h-4 text-[#81b64c] animate-pulse" />
-                  Stockfish 19 oyunu inceliyor ({progress.done} / {progress.total} yarı hamle)
+                  {engineFlavor === 'full'
+                    ? 'Stockfish 19 Tam Motor'
+                    : 'Stockfish 19 Lite'}{' '}
+                  inceliyor ({progress.done} / {progress.total} yarı hamle)
                 </span>
                 <button
                   type="button"
@@ -1047,13 +1221,13 @@ export function App() {
           )}
 
           {/* Tab Switcher */}
-          <div className="grid grid-cols-3 p-1 rounded-xl bg-[#161513] border border-white/10 gap-1">
+          <div className="grid grid-cols-3 p-1 rounded-xl bg-[#211f1d] border border-white/10 gap-1">
             <button
               type="button"
               onClick={() => setActiveTab('review')}
               className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 activeTab === 'review'
-                  ? 'bg-[#262522] text-white shadow-sm'
+                  ? 'bg-[#302e2b] text-white shadow-sm'
                   : 'text-neutral-400 hover:text-neutral-200'
               }`}
             >
@@ -1066,7 +1240,7 @@ export function App() {
               disabled={inputMode !== 'pgn' || analyzedMoves.length === 0}
               className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default ${
                 activeTab === 'summary'
-                  ? 'bg-[#262522] text-white shadow-sm'
+                  ? 'bg-[#302e2b] text-white shadow-sm'
                   : 'text-neutral-400 hover:text-neutral-200'
               }`}
             >
@@ -1078,7 +1252,7 @@ export function App() {
               onClick={() => setActiveTab('import')}
               className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 activeTab === 'import'
-                  ? 'bg-[#262522] text-white shadow-sm'
+                  ? 'bg-[#302e2b] text-white shadow-sm'
                   : 'text-neutral-400 hover:text-neutral-200'
               }`}
             >
@@ -1135,20 +1309,36 @@ export function App() {
 
           {/* TAB 3: IMPORT PGN / FEN */}
           {activeTab === 'import' && (
-            <div className="rounded-xl bg-[#262522] border border-white/10 p-4 space-y-4">
+            <div className="rounded-xl bg-[#262421] border border-white/10 p-4 space-y-3.5">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-white">
                   PGN veya FEN Yapıştır & Analiz Et
                 </h2>
                 <p className="text-xs text-neutral-400 mt-0.5">
-                  Chess.com veya Lichess&apos;ten kopyaladığınız PGN oyununu ya da tek bir
-                  pozisyonun FEN kodunu yapıştırın. Dilerseniz sol tahtadan taş
-                  oynatarak doğrudan serbest incelemeye başlayabilirsiniz.
+                  Chess.com veya Lichess&apos;ten kopyaladığınız PGN oyununu ya da FEN
+                  konumunu yapıştırın. Tahtadan hamle oynatarak serbest incelemeye de
+                  geçebilirsiniz.
                 </p>
               </div>
 
-              {/* Depth & Mode Selector */}
-              <div className="grid grid-cols-2 gap-2.5">
+              {/* Engine + Depth + Mode Selectors */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-400 mb-1">
+                    Motor
+                  </label>
+                  <select
+                    value={engineFlavor}
+                    onChange={(e) =>
+                      handleEngineFlavorChange(e.target.value as EngineFlavor)
+                    }
+                    className="w-full bg-[#1e1d1a] border border-white/10 rounded-lg px-2 py-2 text-xs text-neutral-200 focus:outline-none focus:border-[#81b64c]"
+                  >
+                    <option value="full">SF 19 Tam NNUE</option>
+                    <option value="lite">SF 19 Hızlı (Lite)</option>
+                  </select>
+                </div>
+
                 <div>
                   <label className="block text-[11px] font-semibold text-neutral-400 mb-1">
                     Girdi Türü
@@ -1156,30 +1346,29 @@ export function App() {
                   <select
                     value={inputMode}
                     onChange={(e) => setInputMode(e.target.value as InputMode)}
-                    className="w-full bg-[#191815] border border-white/10 rounded-lg px-2.5 py-2 text-xs text-neutral-200 focus:outline-none focus:border-[#81b64c]"
+                    className="w-full bg-[#1e1d1a] border border-white/10 rounded-lg px-2 py-2 text-xs text-neutral-200 focus:outline-none focus:border-[#81b64c]"
                   >
-                    <option value="pgn">Oyun Analizi (PGN)</option>
-                    <option value="fen">Pozisyon Analizi (FEN)</option>
+                    <option value="pgn">Oyun (PGN)</option>
+                    <option value="fen">Pozisyon (FEN)</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-neutral-400 mb-1">
-                    Stockfish Derinliği
+                    Derinlik
                   </label>
                   <select
                     value={depth}
                     onChange={(e) => setDepth(Number(e.target.value))}
-                    className="w-full bg-[#191815] border border-white/10 rounded-lg px-2.5 py-2 text-xs text-neutral-200 focus:outline-none focus:border-[#81b64c]"
+                    className="w-full bg-[#1e1d1a] border border-white/10 rounded-lg px-2 py-2 text-xs text-neutral-200 focus:outline-none focus:border-[#81b64c]"
                   >
-                    <option value={10}>Hızlı (Derinlik 10)</option>
-                    <option value={13}>Dengeli — Önerilen (Derinlik 13)</option>
-                    <option value={16}>Derin Analiz (Derinlik 16)</option>
+                    <option value={10}>Hızlı (10)</option>
+                    <option value={13}>Dengeli (13)</option>
+                    <option value={16}>Derin (16)</option>
                   </select>
                 </div>
               </div>
 
-              {/* Paste Textarea */}
               <div>
                 <textarea
                   value={rawInput}
@@ -1192,7 +1381,7 @@ export function App() {
                   rows={7}
                   spellCheck={false}
                   placeholder="PGN (ör. 1. e4 e5 2. Nf3 Nc6 ...) veya FEN kodunu buraya yapıştırın..."
-                  className="w-full rounded-lg bg-[#161513] border border-white/12 p-3 text-xs font-mono-chess text-neutral-200 placeholder:text-neutral-600 focus:outline-none focus:border-[#81b64c] resize-y"
+                  className="w-full rounded-lg bg-[#1c1a18] border border-white/12 p-3 text-xs font-mono-chess text-neutral-200 placeholder:text-neutral-600 focus:outline-none focus:border-[#81b64c] resize-y"
                 />
                 {inputError && (
                   <p className="mt-1.5 text-xs font-semibold text-red-400">
@@ -1201,7 +1390,6 @@ export function App() {
                 )}
               </div>
 
-              {/* Main Analyze Action */}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1223,7 +1411,6 @@ export function App() {
                 </button>
               </div>
 
-              {/* Sample Presets */}
               <div className="pt-2 border-t border-white/8 space-y-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
                   Hızlı Test İçin Örnek Oyunlar ve Pozisyonlar
@@ -1238,7 +1425,7 @@ export function App() {
                         setInputMode(preset.mode)
                         handleRunAnalysis(preset.content, preset.mode)
                       }}
-                      className="text-left p-2.5 rounded-lg bg-[#1b1a17] hover:bg-[#2c2a25] border border-white/8 transition-colors cursor-pointer"
+                      className="text-left p-2.5 rounded-lg bg-[#1f1d1a] hover:bg-[#322f2b] border border-white/8 transition-colors cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-neutral-100">
