@@ -63,14 +63,15 @@ export function detectGenuineSacrifice(
       const attackerVal = PIECE_VALUES[oppCap.piece]
       if (recaptures.length === 0) {
         // Piece is completely undefended!
-        if (targetVal - capturedVal >= 2) return true
+        if (targetVal - capturedVal >= 1.9) return true
       } else if (isMateLine && targetVal >= 5 && oppCap.to === move.to) {
         // Direct sacrifice of Rook/Queen on the destination square forcing mate (e.g. Qb8+ Nxb8 Rd8#)
         if (targetVal - capturedVal >= 4) return true
       } else if (attackerVal + 1.2 < targetVal) {
-        // Opponent wins the exchange (e.g., pawn takes knight/bishop, minor takes rook/queen)
+        // Opponent wins material by capturing our higher-value piece with a lower-value piece
+        // (e.g. Nxh5 gxh5 Qxh5, Bxh6 gxh6 Qxh6, Qxe6+ fxe6)
         const netLoss = targetVal - attackerVal
-        if (netLoss - capturedVal >= 1.5) return true
+        if (netLoss - capturedVal >= 0.9) return true
       }
     }
   } catch {
@@ -133,7 +134,7 @@ export function classifyMove(params: ClassifyParams): {
     ((color === 'w' && scoreAfter.value > 0) ||
       (color === 'b' && scoreAfter.value < 0))
   if (
-    winLoss <= 2.8 &&
+    (playedUci === bestMoveUci || winLoss <= 3.0) &&
     detectGenuineSacrifice(move, fenAfter, winProbBefore, winProbAfter, isMateAfter)
   ) {
     return {
