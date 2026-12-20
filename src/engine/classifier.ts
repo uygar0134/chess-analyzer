@@ -121,9 +121,10 @@ export function classifyMove(params: ClassifyParams): {
     }
   }
 
-  // Opening book (Kitap): include classical/slightly passive ECO openings like
-  // Philidor (2... d6, ~+0.6) and sound gambits, while filtering outright blunders (e.g. Fool's Mate / Damiano).
-  if (isOpeningBook && winLoss <= 9.0) {
+  // Opening book (Kitap): covers classical lines and sound/sharp gambits
+  // (Philidor, King's Gambit 2.f4, Fried Liver, Stafford, Traxler 4...Bc5 ~13.0%)
+  // while still rejecting outright blunders/traps (Halloween 16.5%, Fool's Mate 44%).
+  if (isOpeningBook && winLoss <= 14.0) {
     return {
       classification: 'book',
       winProbBefore,

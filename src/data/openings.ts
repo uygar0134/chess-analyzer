@@ -9,6 +9,8 @@ export interface OpeningEntry {
 interface EcoOpeningDataset {
   entries: Record<string, string[]>
   prefixes: string[]
+  fens: string[]
+  fenEntries: Record<string, string>
 }
 
 const ecoData: EcoOpeningDataset = ecoDataRaw
@@ -141,8 +143,33 @@ for (const entry of OPENINGS_TR) {
   }
 }
 
-export function detectOpeningBySanHistory(sanList: string[]): OpeningEntry | null {
-  for (let len = sanList.length; len >= 1; len--) {
+const BOOK_FEN_SET = new Set<string>(ecoData.fens)
+const FEN_ENTRY_MAP = new Map<string, OpeningEntry>()
+for (const [nf, sanKey] of Object.entries(ecoData.fenEntries)) {
+  const mapped = ECO_ENTRY_MAP.get(sanKey)
+  if (mapped) {
+    FEN_ENTRY_MAP.set(nf, mapped)
+  }
+}
+
+function normFen(fen?: string): string {
+  return fen ? fen.split(' ').slice(0, 4).join(' ') : ''
+}
+
+export function detectOpeningBySanHistory(
+  sanList: string[],
+  currentFen?: string
+): OpeningEntry | null {
+  const exactJoined = sanList.join(' ')
+  const exactMatch = exactJoined ? ECO_ENTRY_MAP.get(exactJoined) : undefined
+  if (exactMatch) return exactMatch
+
+  if (currentFen) {
+    const fenMatch = FEN_ENTRY_MAP.get(normFen(currentFen))
+    if (fenMatch) return fenMatch
+  }
+
+  for (let len = sanList.length - 1; len >= 1; len--) {
     const candidate = sanList.slice(0, len).join(' ')
     const match = ECO_ENTRY_MAP.get(candidate)
     if (match) return match
@@ -151,14 +178,22 @@ export function detectOpeningBySanHistory(sanList: string[]): OpeningEntry | nul
 }
 
 /**
- * Returns true only if the current exact move sequence matches a known book line
- * (exact match or prefix of a deeper book entry), preventing post-deviation moves
- * from being tagged as "Kitap".
+ * Returns true when the current move sequence OR transposed board position matches
+ * a known opening book line, preventing missed book tags across different move orders.
  */
-export function isMoveInOpeningBook(sanList: string[]): boolean {
+export function isMoveInOpeningBook(
+  sanList: string[],
+  fenAfter?: string
+): boolean {
   const joined = sanList.join(' ')
   if (!joined) return false
-  return BOOK_PREFIX_SET.has(joined) || ECO_ENTRY_MAP.has(joined)
+  if (BOOK_PREFIX_SET.has(joined) || ECO_ENTRY_MAP.has(joined)) {
+    return true
+  }
+  if (fenAfter && BOOK_FEN_SET.has(normFen(fenAfter))) {
+    return true
+  }
+  return false
 }
 
 export interface SamplePreset {

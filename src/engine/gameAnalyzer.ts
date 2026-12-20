@@ -114,7 +114,9 @@ export async function analyzeFullGame(
   const whiteCps: number[] = []
   const moveAccs: number[] = []
   let lastKnownOpening: string | undefined
-  let stillInBook = true
+  let stillInBook =
+    parsed.initialFen ===
+    'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
 
   const board = new Chess(parsed.initialFen)
   const firstMover = board.turn()
@@ -204,12 +206,12 @@ export async function analyzeFullGame(
     }
 
     const openingMatch =
-      i < 40 ? detectOpeningBySanHistory(sanHistory) : null
+      i < 40 ? detectOpeningBySanHistory(sanHistory, fenAfter) : null
     if (openingMatch) {
       lastKnownOpening = `${openingMatch.eco} — ${openingMatch.name}`
     }
 
-    const inBookHere = stillInBook && isMoveInOpeningBook(sanHistory)
+    const inBookHere = stillInBook && isMoveInOpeningBook(sanHistory, fenAfter)
     if (!inBookHere) {
       stillInBook = false
     }

@@ -653,10 +653,10 @@ export function App() {
         prevWasBook &&
         baseSteps[0].fen === START_FEN &&
         newStepIndex <= 40 &&
-        isMoveInOpeningBook(sanHistory)
+        isMoveInOpeningBook(sanHistory, nextFen)
       const openingMatch =
         baseSteps[0].fen === START_FEN && newStepIndex <= 40
-          ? detectOpeningBySanHistory(sanHistory)
+          ? detectOpeningBySanHistory(sanHistory, nextFen)
           : null
 
       const isRecapture = Boolean(
