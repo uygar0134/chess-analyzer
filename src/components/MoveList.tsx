@@ -10,10 +10,28 @@ interface MoveListProps {
 }
 
 export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
+  const listRef = useRef<HTMLDivElement | null>(null)
   const activeRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    const container = listRef.current
+    const el = activeRef.current
+    if (!container || !el) return
+
+    // Scroll ONLY inside the move list box — never scroll the outer page/window on mobile!
+    const containerRect = container.getBoundingClientRect()
+    const elRect = el.getBoundingClientRect()
+    const relTop = elRect.top - containerRect.top + container.scrollTop
+    const relBottom = relTop + el.offsetHeight
+
+    if (relTop < container.scrollTop) {
+      container.scrollTo({ top: Math.max(0, relTop - 6), behavior: 'smooth' })
+    } else if (relBottom > container.scrollTop + container.clientHeight) {
+      container.scrollTo({
+        top: relBottom - container.clientHeight + 6,
+        behavior: 'smooth',
+      })
+    }
   }, [currentPly])
 
   if (moves.length === 0) {
@@ -79,7 +97,7 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
 
   return (
     <div className="rounded-xl bg-[#21201d] border border-white/10 overflow-hidden">
-      <div className="max-h-[260px] overflow-y-auto p-1.5 space-y-0.5">
+      <div ref={listRef} className="max-h-[260px] overflow-y-auto p-1.5 space-y-0.5">
         {rows.map((row) => (
           <div
             key={`${row.moveNumber}-${row.white?.ply ?? 'b'}-${row.black?.ply ?? ''}`}

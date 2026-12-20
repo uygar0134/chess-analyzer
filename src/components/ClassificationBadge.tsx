@@ -16,7 +16,7 @@ const SIZE_CLASSES = {
 }
 
 /**
- * Exciting Chess.com-style glossy SVG emblems for every move classification.
+ * Clean Chess.com-style circular vector emblems (no dark outer border/ring).
  */
 export function ClassificationBadge({
   classification,
@@ -32,15 +32,13 @@ export function ClassificationBadge({
       case 'brilliant':
         return (
           <g>
-            {/* Outer sparkle rays */}
             <path
               d="M16 2.5L17.6 6.2L21.5 6.8L18.5 9.4L19.4 13.3L16 11.2L12.6 13.3L13.5 9.4L10.5 6.8L14.4 6.2Z"
-              fill="#b8fffb"
-              opacity="0.35"
+              fill="#d4fffe"
+              opacity="0.3"
             />
-            {/* Bold !! */}
             <path
-              d="M11.6 8.5h3.2l-.7 10.2h-1.8L11.6 8.5zm5.6 0h3.2l-.7 10.2h-1.8l-.7-10.2z"
+              d="M11.6 8.2h3.2l-.7 10.4h-1.8l-.7-10.4zm5.6 0h3.2l-.7 10.4h-1.8l-.7-10.4z"
               fill="#ffffff"
             />
             <circle cx="13.2" cy="22.3" r="1.65" fill="#ffffff" />
@@ -50,10 +48,7 @@ export function ClassificationBadge({
       case 'great':
         return (
           <g>
-            <path
-              d="M14.2 7.5h3.6l-.8 12.2h-2l-.8-12.2z"
-              fill="#ffffff"
-            />
+            <path d="M14.2 7.5h3.6l-.8 12.2h-2l-.8-12.2z" fill="#ffffff" />
             <circle cx="16" cy="23.2" r="1.9" fill="#ffffff" />
           </g>
         )
@@ -88,9 +83,9 @@ export function ClassificationBadge({
         )
       case 'book':
         return (
-          <g fill="none" stroke="#ffffff" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M16 10.5c-2.2-1.4-5-1.5-7.2-.4v11.6c2.2-1.1 5-1 7.2.4 2.2-1.4 5-1.5 7.2-.4V10.1c-2.2-1.1-5-1-7.2.4z" />
-            <path d="M16 10.5v11.6" />
+          <g fill="#ffffff">
+            <path d="M8.5 10.3c2.4-1 4.9-.9 6.8.3v11.6c-1.9-1.1-4.4-1.2-6.8-.3V10.3z" />
+            <path d="M23.5 10.3c-2.4-1-4.9-.9-6.8.3v11.6c1.9-1.1 4.4-1.2 6.8-.3V10.3z" />
           </g>
         )
       case 'inaccuracy':
@@ -145,30 +140,14 @@ export function ClassificationBadge({
         animated && classification === 'brilliant' ? 'animate-pulse' : ''
       } ${className}`}
       style={{
-        boxShadow:
+        filter:
           classification === 'brilliant'
-            ? '0 0 12px rgba(27, 172, 166, 0.55), 0 2px 5px rgba(0,0,0,0.3)'
-            : '0 2px 5px rgba(0,0,0,0.28)',
+            ? 'drop-shadow(0 0 6px rgba(27, 172, 166, 0.55)) drop-shadow(0 2px 3px rgba(0,0,0,0.28))'
+            : 'drop-shadow(0 1px 2px rgba(0,0,0,0.3))',
       }}
     >
       <svg viewBox="0 0 32 32" className="w-full h-full">
-        <defs>
-          <radialGradient id={`shine-${classification}`} cx="32%" cy="24%" r="72%">
-            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.34" />
-            <stop offset="55%" stopColor="#ffffff" stopOpacity="0.06" />
-            <stop offset="100%" stopColor="#000000" stopOpacity="0.22" />
-          </radialGradient>
-        </defs>
-        <circle cx="16" cy="16" r="15.2" fill={meta.color} />
-        <circle cx="16" cy="16" r="15.2" fill={`url(#shine-${classification})`} />
-        <circle
-          cx="16"
-          cy="16"
-          r="14.5"
-          fill="none"
-          stroke="rgba(255,255,255,0.28)"
-          strokeWidth="1.1"
-        />
+        <circle cx="16" cy="16" r="15.5" fill={meta.color} />
         {renderGlyph()}
       </svg>
     </span>

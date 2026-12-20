@@ -294,9 +294,9 @@ export function ChessBoard({
   return (
     <div
       ref={boardRef}
-      className="relative aspect-square w-full select-none touch-none rounded-lg overflow-hidden shadow-[0_14px_38px_rgba(0,0,0,0.55)] ring-1 ring-white/10"
+      className="relative aspect-square w-full select-none touch-none rounded-[4px] shadow-[0_12px_32px_rgba(0,0,0,0.5)]"
     >
-      <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
+      <div className="grid grid-cols-8 grid-rows-8 w-full h-full rounded-[4px] overflow-hidden">
         {displayRanks.map((rank, rVisIdx) =>
           displayFiles.map((file, cVisIdx) => {
             const sq = `${file}${rank}` as Square
@@ -391,9 +391,9 @@ export function ChessBoard({
                   <div className="absolute inset-[6%] z-20 rounded-full border-[5px] border-black/24 pointer-events-none" />
                 )}
 
-                {/* Classification Badge without outer black ring */}
+                {/* Classification Badge positioned cleanly over top-right corner like Chess.com */}
                 {hasBadge && moveBadge && (
-                  <div className="absolute -top-0.5 -right-0.5 z-30 pointer-events-none flex items-center justify-center">
+                  <div className="absolute -top-1.5 -right-1.5 z-30 pointer-events-none flex items-center justify-center">
                     <ClassificationBadge
                       classification={moveBadge.classification}
                       size="sm"
