@@ -331,12 +331,12 @@ export function ChessBoard({
                       : ''
             const badgePosClass =
               rVisIdx === 0 && cVisIdx === 7
-                ? 'top-0.5 right-0.5'
+                ? 'top-[3%] right-[3%]'
                 : rVisIdx === 0
-                  ? 'top-0.5 -right-1.5'
+                  ? 'top-[3%] -right-[9%]'
                   : cVisIdx === 7
-                    ? '-top-1.5 right-0.5'
-                    : '-top-1.5 -right-1.5'
+                    ? '-top-[9%] right-[3%]'
+                    : '-top-[9%] -right-[9%]'
 
             return (
               <div
@@ -415,14 +415,14 @@ export function ChessBoard({
                   <div className="absolute inset-[6%] z-20 rounded-full border-[5px] border-black/24 pointer-events-none" />
                 )}
 
-                {/* Classification Badge — never clipped on top/right edge squares */}
+                {/* Proportional Chess.com-sized Classification Badge (scales with board squares) */}
                 {hasBadge && moveBadge && (
                   <div
-                    className={`absolute ${badgePosClass} z-30 pointer-events-none flex items-center justify-center`}
+                    className={`absolute ${badgePosClass} z-30 pointer-events-none flex items-center justify-center w-[32%] h-[32%] min-w-[22px] min-h-[22px]`}
                   >
                     <ClassificationBadge
                       classification={moveBadge.classification}
-                      size="sm"
+                      size="board"
                     />
                   </div>
                 )}

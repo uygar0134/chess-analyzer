@@ -3,16 +3,17 @@ import { CLASSIFICATION_META } from '../utils/chessHelpers'
 
 interface ClassificationBadgeProps {
   classification: MoveClassification
-  size?: 'xs' | 'sm' | 'md' | 'lg'
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'board'
   className?: string
   animated?: boolean
 }
 
 const SIZE_CLASSES = {
-  xs: 'w-[18px] h-[18px]',
+  xs: 'w-5 h-5',
   sm: 'w-6 h-6',
-  md: 'w-9 h-9',
-  lg: 'w-12 h-12',
+  md: 'w-10 h-10',
+  lg: 'w-13 h-13',
+  board: 'w-full h-full',
 }
 
 /**

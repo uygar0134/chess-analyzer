@@ -92,7 +92,7 @@ function MoveReviewCard({
               {formatScore(move.evalAfter)}
             </span>
           </div>
-          <h3 className="text-sm sm:text-base font-extrabold text-white leading-snug mt-1">
+          <h3 className="text-base sm:text-lg font-extrabold text-white leading-snug mt-1">
             {move.headline}
           </h3>
         </div>
@@ -121,7 +121,7 @@ function MoveReviewCard({
         )}
 
         {/* Turkish Coach Explanation */}
-        <p className="text-xs sm:text-sm text-neutral-200 leading-relaxed">
+        <p className="text-sm sm:text-[15px] text-neutral-100 leading-relaxed">
           {move.explanation}
         </p>
 
@@ -166,7 +166,7 @@ function MoveReviewCard({
             </div>
 
             {move.bestMoveReason && (
-              <p className="text-xs text-neutral-200 leading-relaxed">
+              <p className="text-[13px] sm:text-sm text-neutral-100 leading-relaxed">
                 {move.bestMoveReason}
               </p>
             )}
