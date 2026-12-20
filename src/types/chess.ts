@@ -103,3 +103,17 @@ export interface ClassificationCounts {
   blunder: number
   miss: number
 }
+
+export interface SandboxStep {
+  fen: string
+  move?: AnalyzedMove
+  positionEval?: PositionAnalysis
+  /** Stores raw move metadata immediately while Stockfish finishes classifying */
+  pendingMove?: {
+    from: string
+    to: string
+    san: string
+    color: 'w' | 'b'
+    moveNumber: number
+  }
+}

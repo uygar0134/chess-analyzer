@@ -24,7 +24,9 @@ import { EvalBar } from './components/EvalBar'
 import { EvalChart } from './components/EvalChart'
 import { MoveList } from './components/MoveList'
 import { SummaryTab } from './components/SummaryTab'
-import { SAMPLE_PRESETS } from './data/openings'
+import { detectOpeningBySanHistory, SAMPLE_PRESETS } from './data/openings'
+import { classifyMove } from './engine/classifier'
+import { generateTurkishCoach } from './engine/coach'
 import {
   analyzeFullGame,
   detectInputType,
@@ -38,9 +40,14 @@ import type {
   GameMetadata,
   InputMode,
   PositionAnalysis,
+  SandboxStep,
 } from './types/chess'
-import { uciToMoveObj } from './utils/chessHelpers'
-import { playChessSound } from './utils/sound'
+import {
+  moveAccuracyFromWinLoss,
+  uciLineToSan,
+  uciToMoveObj,
+} from './utils/chessHelpers'
+import { playChessSound, playClassificationSound } from './utils/sound'
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
 
@@ -84,17 +91,15 @@ export function App() {
   const [fenTarget, setFenTarget] = useState<string>(START_FEN)
   const [fenAnalysis, setFenAnalysis] = useState<PositionAnalysis | null>(null)
 
-  // Interactive Sandbox / Best Line playback state
-  const [sandboxFen, setSandboxFen] = useState<string | null>(null)
-  const [sandboxLastMove, setSandboxLastMove] = useState<{
-    from: string
-    to: string
-  } | null>(null)
-  const [sandboxAnalysis, setSandboxAnalysis] =
-    useState<PositionAnalysis | null>(null)
+  // Interactive Sandbox / Free Exploration history state
+  const [sandboxSteps, setSandboxSteps] = useState<SandboxStep[]>([])
+  const [sandboxIndex, setSandboxIndex] = useState<number>(0)
   const [isSandboxAnalyzing, setIsSandboxAnalyzing] = useState<boolean>(false)
+  const sandboxReqRef = useRef<number>(0)
   const playbackTimerRef = useRef<number | null>(null)
   const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false)
+
+  const isSandbox = sandboxSteps.length > 0
 
   const clearLinePlayback = useCallback(() => {
     if (playbackTimerRef.current !== null) {
@@ -105,9 +110,9 @@ export function App() {
 
   const exitSandbox = useCallback(() => {
     clearLinePlayback()
-    setSandboxFen(null)
-    setSandboxLastMove(null)
-    setSandboxAnalysis(null)
+    sandboxReqRef.current++
+    setSandboxSteps([])
+    setSandboxIndex(0)
     setIsSandboxAnalyzing(false)
   }, [clearLinePlayback])
 
@@ -117,43 +122,87 @@ export function App() {
       ? analyzedMoves[currentPly - 1] ?? null
       : null
 
+  const activeSandboxStep = isSandbox ? sandboxSteps[sandboxIndex] ?? null : null
+
   const activeFen = useMemo(() => {
-    if (sandboxFen) return sandboxFen
+    if (activeSandboxStep) return activeSandboxStep.fen
     if (inputMode === 'fen') return fenTarget
     if (currentMove) return currentMove.fenAfter
     return initialFen
-  }, [sandboxFen, inputMode, fenTarget, currentMove, initialFen])
+  }, [activeSandboxStep, inputMode, fenTarget, currentMove, initialFen])
 
   const activeScore: EngineScore = useMemo(() => {
-    if (sandboxFen && sandboxAnalysis) return sandboxAnalysis.score
+    if (activeSandboxStep) {
+      if (activeSandboxStep.move) return activeSandboxStep.move.evalAfter
+      if (activeSandboxStep.positionEval) return activeSandboxStep.positionEval.score
+      const prevStep = sandboxSteps[sandboxIndex - 1]
+      if (prevStep?.move) return prevStep.move.evalAfter
+      if (prevStep?.positionEval) return prevStep.positionEval.score
+    }
     if (inputMode === 'fen' && fenAnalysis) return fenAnalysis.score
     if (currentMove) return currentMove.evalAfter
     if (analyzedMoves[0]) return analyzedMoves[0].evalBefore
     return { type: 'cp', value: 0 }
-  }, [sandboxFen, sandboxAnalysis, inputMode, fenAnalysis, currentMove, analyzedMoves])
+  }, [
+    activeSandboxStep,
+    sandboxSteps,
+    sandboxIndex,
+    inputMode,
+    fenAnalysis,
+    currentMove,
+    analyzedMoves,
+  ])
 
   const activeLastMove = useMemo(() => {
-    if (sandboxFen) return sandboxLastMove
+    if (activeSandboxStep) {
+      const m = activeSandboxStep.move ?? activeSandboxStep.pendingMove
+      return m ? { from: m.from, to: m.to } : null
+    }
     if (currentMove) return { from: currentMove.from, to: currentMove.to }
     return null
-  }, [sandboxFen, sandboxLastMove, currentMove])
+  }, [activeSandboxStep, currentMove])
 
   const activeBadge = useMemo(() => {
-    if (sandboxFen || inputMode !== 'pgn' || !currentMove) return null
+    if (activeSandboxStep) {
+      if (!activeSandboxStep.move) return null
+      return {
+        square: activeSandboxStep.move.to,
+        classification: activeSandboxStep.move.classification,
+      }
+    }
+    if (inputMode !== 'pgn' || !currentMove) return null
     return {
       square: currentMove.to,
       classification: currentMove.classification,
     }
-  }, [sandboxFen, inputMode, currentMove])
+  }, [activeSandboxStep, inputMode, currentMove])
 
   const boardArrows: BoardArrow[] = useMemo(() => {
     const arrows: BoardArrow[] = []
-    if (sandboxFen) {
-      const best = sandboxAnalysis?.bestMoveUci
-      if (best && best.length >= 4) {
+    if (activeSandboxStep) {
+      const moveObj = activeSandboxStep.move
+      if (
+        moveObj &&
+        showBestMoveArrow &&
+        ['inaccuracy', 'mistake', 'miss', 'blunder', 'good'].includes(
+          moveObj.classification
+        ) &&
+        moveObj.bestMoveUci &&
+        moveObj.bestMoveUci !== moveObj.uci
+      ) {
         arrows.push({
-          from: best.slice(0, 2),
-          to: best.slice(2, 4),
+          from: moveObj.bestMoveUci.slice(0, 2),
+          to: moveObj.bestMoveUci.slice(2, 4),
+          color: '#81b64c',
+          opacity: 0.9,
+        })
+        return arrows
+      }
+      const nextBest = activeSandboxStep.positionEval?.bestMoveUci
+      if (!moveObj && nextBest && nextBest.length >= 4) {
+        arrows.push({
+          from: nextBest.slice(0, 2),
+          to: nextBest.slice(2, 4),
           color: '#38bdf8',
           opacity: 0.85,
         })
@@ -190,26 +239,31 @@ export function App() {
     }
     return arrows
   }, [
-    sandboxFen,
-    sandboxAnalysis,
+    activeSandboxStep,
     inputMode,
     fenAnalysis,
     currentMove,
     showBestMoveArrow,
   ])
 
-  // Play sound for a move
+  // Play distinct sound for an analyzed move
   const triggerMoveSound = useCallback(
     (m: AnalyzedMove | null) => {
       if (!m) return
-      if (m.classification === 'brilliant') playChessSound('brilliant', soundEnabled)
-      else if (m.classification === 'blunder') playChessSound('blunder', soundEnabled)
-      else if (m.san.includes('+') || m.san.includes('#'))
-        playChessSound('check', soundEnabled)
-      else if (m.captured) playChessSound('capture', soundEnabled)
-      else if (m.flags.includes('k') || m.flags.includes('q'))
-        playChessSound('castle', soundEnabled)
-      else playChessSound('move', soundEnabled)
+      // Play physical board sound for captures/checks alongside or via classification cues
+      if (m.classification === 'good' || m.classification === 'excellent') {
+        if (m.san.includes('+') || m.san.includes('#')) {
+          playChessSound('check', soundEnabled)
+        } else if (m.captured) {
+          playChessSound('capture', soundEnabled)
+        } else if (m.flags.includes('k') || m.flags.includes('q')) {
+          playChessSound('castle', soundEnabled)
+        } else {
+          playClassificationSound(m.classification, soundEnabled)
+        }
+        return
+      }
+      playClassificationSound(m.classification, soundEnabled)
     },
     [soundEnabled]
   )
@@ -227,7 +281,23 @@ export function App() {
     [analyzedMoves, exitSandbox, triggerMoveSound]
   )
 
-  // Keyboard navigation
+  const goToSandboxIndex = useCallback(
+    (idx: number) => {
+      clearLinePlayback()
+      setIsAutoPlaying(false)
+      const clamped = Math.max(0, Math.min(sandboxSteps.length - 1, idx))
+      setSandboxIndex(clamped)
+      const step = sandboxSteps[clamped]
+      if (step?.move) {
+        triggerMoveSound(step.move)
+      } else if (step?.pendingMove) {
+        playChessSound('move', soundEnabled)
+      }
+    },
+    [sandboxSteps, clearLinePlayback, triggerMoveSound, soundEnabled]
+  )
+
+  // Keyboard navigation (works in both PGN mode & Sandbox mode!)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -241,27 +311,40 @@ export function App() {
       }
       if (e.key === 'ArrowLeft') {
         e.preventDefault()
-        if (inputMode === 'pgn') goToPly(currentPly - 1)
+        if (isSandbox) goToSandboxIndex(sandboxIndex - 1)
+        else if (inputMode === 'pgn') goToPly(currentPly - 1)
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
-        if (inputMode === 'pgn') goToPly(currentPly + 1)
+        if (isSandbox) goToSandboxIndex(sandboxIndex + 1)
+        else if (inputMode === 'pgn') goToPly(currentPly + 1)
       } else if (e.key === 'Home') {
         e.preventDefault()
-        if (inputMode === 'pgn') goToPly(0)
+        if (isSandbox) goToSandboxIndex(0)
+        else if (inputMode === 'pgn') goToPly(0)
       } else if (e.key === 'End') {
         e.preventDefault()
-        if (inputMode === 'pgn') goToPly(analyzedMoves.length)
+        if (isSandbox) goToSandboxIndex(sandboxSteps.length - 1)
+        else if (inputMode === 'pgn') goToPly(analyzedMoves.length)
       } else if (e.key.toLowerCase() === 'f') {
         setOrientation((o) => (o === 'w' ? 'b' : 'w'))
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [inputMode, currentPly, analyzedMoves.length, goToPly])
+  }, [
+    isSandbox,
+    sandboxIndex,
+    sandboxSteps.length,
+    goToSandboxIndex,
+    inputMode,
+    currentPly,
+    analyzedMoves.length,
+    goToPly,
+  ])
 
   // Auto-play timer for PGN review
   useEffect(() => {
-    if (!isAutoPlaying || inputMode !== 'pgn') return
+    if (!isAutoPlaying || inputMode !== 'pgn' || isSandbox) return
     if (currentPly >= analyzedMoves.length) {
       setIsAutoPlaying(false)
       return
@@ -272,7 +355,14 @@ export function App() {
       triggerMoveSound(analyzedMoves[next - 1] ?? null)
     }, 950)
     return () => window.clearTimeout(timer)
-  }, [isAutoPlaying, inputMode, currentPly, analyzedMoves, triggerMoveSound])
+  }, [
+    isAutoPlaying,
+    inputMode,
+    isSandbox,
+    currentPly,
+    analyzedMoves,
+    triggerMoveSound,
+  ])
 
   // Stop running analysis
   const handleStopAnalysis = () => {
@@ -282,7 +372,10 @@ export function App() {
   }
 
   // Start PGN or FEN analysis
-  const handleRunAnalysis = async (overrideText?: string, overrideMode?: InputMode) => {
+  const handleRunAnalysis = async (
+    overrideText?: string,
+    overrideMode?: InputMode
+  ) => {
     const textToUse = overrideText ?? rawInput
     const autoDetected = detectInputType(textToUse)
     const modeToUse = overrideMode ?? autoDetected
@@ -355,8 +448,9 @@ export function App() {
           onMoveAnalyzed: (_move, allSoFar) => {
             if (!controller.aborted) {
               setAnalyzedMoves(allSoFar)
-              // Move cursor to ply 1 as soon as first move is ready so user sees live evaluation immediately
-              setCurrentPly((prev) => (prev === 0 && allSoFar.length === 1 ? 1 : prev))
+              setCurrentPly((prev) =>
+                prev === 0 && allSoFar.length === 1 ? 1 : prev
+              )
             }
           },
         },
@@ -378,7 +472,7 @@ export function App() {
     }
   }
 
-  // Handle user making manual exploration moves on the board
+  // Handle user making instant exploration moves on the board with live classification & coach
   const handleUserMove = async (
     from: Square,
     to: Square,
@@ -386,32 +480,221 @@ export function App() {
   ) => {
     clearLinePlayback()
     setIsAutoPlaying(false)
-    try {
-      const chess = new Chess(activeFen)
-      const moved = chess.move(promotion ? { from, to, promotion } : { from, to })
-      if (!moved) return
 
-      const nextFen = chess.fen()
-      setSandboxFen(nextFen)
-      setSandboxLastMove({ from: moved.from, to: moved.to })
-      setSandboxAnalysis(null)
-      setIsSandboxAnalyzing(true)
+    // Determine the starting board state & cached evaluation for this step
+    let baseSteps = sandboxSteps
+    let baseIdx = sandboxIndex
+    let cachedBeforeEval: PositionAnalysis | undefined
 
-      if (chess.inCheck()) playChessSound('check', soundEnabled)
-      else if (moved.captured) playChessSound('capture', soundEnabled)
-      else playChessSound('move', soundEnabled)
-
-      if (!isAnalyzing) {
-        stockfishService.stopActive()
-        const res = await stockfishService.analyzePosition(nextFen, 14, 2, (partial) => {
-          setSandboxAnalysis(partial)
-        })
-        setSandboxAnalysis(res)
+    if (!isSandbox) {
+      const startFen = activeFen
+      if (inputMode === 'fen' && fenAnalysis && fenAnalysis.fen === startFen) {
+        cachedBeforeEval = fenAnalysis
+      } else if (inputMode === 'pgn') {
+        const nextGameMove = analyzedMoves[currentPly]
+        if (nextGameMove && nextGameMove.fenBefore === startFen) {
+          cachedBeforeEval = {
+            fen: startFen,
+            depth,
+            bestMoveUci: nextGameMove.bestMoveUci,
+            bestMoveSan: nextGameMove.bestMoveSan,
+            lines: nextGameMove.topLines,
+            score: nextGameMove.evalBefore,
+          }
+        }
       }
-      setIsSandboxAnalyzing(false)
-    } catch {
-      setIsSandboxAnalyzing(false)
+      baseSteps = [{ fen: startFen, positionEval: cachedBeforeEval }]
+      baseIdx = 0
+    } else {
+      cachedBeforeEval = baseSteps[baseIdx]?.positionEval
     }
+
+    const prevFen = baseSteps[baseIdx].fen
+    const chess = new Chess(prevFen)
+    const applied = chess.move(
+      promotion ? { from, to, promotion } : { from, to }
+    )
+    if (!applied) return
+
+    const nextFen = chess.fen()
+    const fullMoveNum = chess.moveNumber() - (applied.color === 'b' ? 1 : 0)
+
+    const truncated = baseSteps.slice(0, baseIdx + 1)
+    const newStepIndex = truncated.length
+    const nextSteps: SandboxStep[] = [
+      ...truncated,
+      {
+        fen: nextFen,
+        pendingMove: {
+          from: applied.from,
+          to: applied.to,
+          san: applied.san,
+          color: applied.color,
+          moveNumber: Math.max(1, fullMoveNum),
+        },
+      },
+    ]
+
+    // Instant UI update & immediate wood tap sound
+    setSandboxSteps(nextSteps)
+    setSandboxIndex(newStepIndex)
+    if (activeTab !== 'review') {
+      setActiveTab('review')
+    }
+
+    if (chess.inCheck()) playChessSound('check', soundEnabled)
+    else if (applied.captured) playChessSound('capture', soundEnabled)
+    else if (applied.flags.includes('k') || applied.flags.includes('q'))
+      playChessSound('castle', soundEnabled)
+    else playChessSound('move', soundEnabled)
+
+    if (isAnalyzing) return
+
+    // Evaluate & classify asynchronously without blocking UI interaction
+    const reqId = ++sandboxReqRef.current
+    setIsSandboxAnalyzing(true)
+    stockfishService.stopActive()
+
+    try {
+      const sandboxDepth = 11
+      const evalBefore =
+        cachedBeforeEval ??
+        (await stockfishService.analyzePosition(prevFen, sandboxDepth, 2))
+      if (sandboxReqRef.current !== reqId) return
+
+      const evalAfter = await stockfishService.analyzePosition(
+        nextFen,
+        sandboxDepth,
+        2
+      )
+      if (sandboxReqRef.current !== reqId) return
+
+      // Detect opening if starting from initial standard position
+      const sanHistory = nextSteps.slice(1).map((s) => s.move?.san ?? s.pendingMove?.san ?? '')
+      const openingMatch =
+        baseSteps[0].fen === START_FEN && newStepIndex <= 16
+          ? detectOpeningBySanHistory(sanHistory)
+          : null
+
+      const prevClassification = truncated[baseIdx]?.move?.classification
+      const clsResult = classifyMove({
+        move: applied,
+        fenBefore: prevFen,
+        fenAfter: nextFen,
+        evalBefore,
+        evalAfter,
+        isOpeningBook: Boolean(openingMatch),
+        prevClassification,
+      })
+
+      const bestLineUci =
+        evalBefore.lines[0]?.pv ??
+        (evalBefore.bestMoveUci ? [evalBefore.bestMoveUci] : [])
+      const bestLineSan =
+        evalBefore.lines[0]?.pvSan ?? uciLineToSan(prevFen, bestLineUci, 6)
+
+      const coach = generateTurkishCoach({
+        move: applied,
+        fenBefore: prevFen,
+        fenAfter: nextFen,
+        classification: clsResult.classification,
+        evalBefore,
+        evalAfter,
+        openingName: openingMatch?.name,
+        bestLineSan,
+      })
+
+      const analyzedSandboxMove: AnalyzedMove = {
+        ply: newStepIndex,
+        moveNumber: Math.max(1, fullMoveNum),
+        color: applied.color,
+        san: applied.san,
+        uci: `${applied.from}${applied.to}${applied.promotion ?? ''}`,
+        from: applied.from,
+        to: applied.to,
+        piece: applied.piece,
+        captured: applied.captured,
+        promotion: applied.promotion,
+        flags: applied.flags,
+        fenBefore: prevFen,
+        fenAfter: nextFen,
+        classification: clsResult.classification,
+        evalBefore: evalBefore.score,
+        evalAfter: evalAfter.score,
+        winProbBefore: clsResult.winProbBefore,
+        winProbAfter: clsResult.winProbAfter,
+        winLoss: clsResult.winLoss,
+        accuracy: moveAccuracyFromWinLoss(clsResult.winLoss),
+        bestMoveUci: evalBefore.bestMoveUci,
+        bestMoveSan: evalBefore.bestMoveSan,
+        bestLineSan,
+        bestLineUci,
+        topLines: evalBefore.lines,
+        openingName: openingMatch
+          ? `${openingMatch.eco} — ${openingMatch.name}`
+          : undefined,
+        headline: coach.headline,
+        explanation: coach.explanation,
+        bestMoveReason: coach.bestMoveReason,
+        tacticalTags: coach.tacticalTags,
+      }
+
+      setSandboxSteps((prev) =>
+        prev.map((step, i) => {
+          if (i === baseIdx && !step.positionEval) {
+            return { ...step, positionEval: evalBefore }
+          }
+          if (i === newStepIndex) {
+            return {
+              ...step,
+              move: analyzedSandboxMove,
+              positionEval: evalAfter,
+            }
+          }
+          return step
+        })
+      )
+      setIsSandboxAnalyzing(false)
+
+      // Play distinct Chess.com classification cue for notable classifications
+      if (
+        ['brilliant', 'great', 'best', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'].includes(
+          clsResult.classification
+        )
+      ) {
+        playClassificationSound(clsResult.classification, soundEnabled)
+      }
+    } catch {
+      if (sandboxReqRef.current === reqId) {
+        setIsSandboxAnalyzing(false)
+      }
+    }
+  }
+
+  // Promote Sandbox variation directly into Full Game Review (EvalChart + MoveList + SummaryTab)
+  const handlePromoteSandboxToAnalysis = () => {
+    if (sandboxSteps.length <= 1) return
+    const startFen = sandboxSteps[0].fen
+    const chess = new Chess(startFen)
+    for (const step of sandboxSteps.slice(1)) {
+      const san = step.move?.san ?? step.pendingMove?.san
+      if (!san) break
+      chess.move(san)
+    }
+
+    const headers: string[] = [
+      `[Event "Serbest İnceleme Varyantı"]`,
+      `[White "Beyaz"]`,
+      `[Black "Siyah"]`,
+    ]
+    if (startFen !== START_FEN) {
+      headers.push(`[SetUp "1"]`)
+      headers.push(`[FEN "${startFen}"]`)
+    }
+
+    const generatedPgn = `${headers.join('\n')}\n\n${chess.pgn({ maxWidth: 0 }).replace(/^\[.*\]\s*\n?/gm, '').trim()}`
+    setRawInput(generatedPgn)
+    handleRunAnalysis(generatedPgn, 'pgn')
   }
 
   // Step-by-step animated playback of engine's best continuation
@@ -419,24 +702,28 @@ export function App() {
     if (!pvUci.length) return
     clearLinePlayback()
     setIsAutoPlaying(false)
+    sandboxReqRef.current++
 
     const chess = new Chess(fenStart)
-    setSandboxFen(fenStart)
-    setSandboxLastMove(null)
-    setSandboxAnalysis(null)
+    const stepsList: SandboxStep[] = [{ fen: fenStart }]
+    setSandboxSteps(stepsList)
+    setSandboxIndex(0)
 
-    const steps = pvUci.slice(0, 6)
+    const pvSubset = pvUci.slice(0, 6)
     let idx = 0
 
     const stepNext = () => {
-      if (idx >= steps.length) {
-        // Analyze final position if idle
+      if (idx >= pvSubset.length) {
         if (!isAnalyzing) {
           setIsSandboxAnalyzing(true)
           stockfishService
-            .analyzePosition(chess.fen(), 13, 2)
+            .analyzePosition(chess.fen(), 12, 2)
             .then((res) => {
-              setSandboxAnalysis(res)
+              setSandboxSteps((prev) =>
+                prev.map((s, i) =>
+                  i === prev.length - 1 ? { ...s, positionEval: res } : s
+                )
+              )
               setIsSandboxAnalyzing(false)
             })
             .catch(() => setIsSandboxAnalyzing(false))
@@ -444,28 +731,49 @@ export function App() {
         return
       }
 
-      const parsed = uciToMoveObj(steps[idx])
+      const parsed = uciToMoveObj(pvSubset[idx])
       if (!parsed) return
+      const moveNum = chess.moveNumber()
       const moved = chess.move(parsed)
       if (!moved) return
 
-      setSandboxFen(chess.fen())
-      setSandboxLastMove({ from: moved.from, to: moved.to })
+      const nextFen = chess.fen()
+      setSandboxSteps((prev) => [
+        ...prev,
+        {
+          fen: nextFen,
+          pendingMove: {
+            from: moved.from,
+            to: moved.to,
+            san: moved.san,
+            color: moved.color,
+            moveNumber: moveNum,
+          },
+        },
+      ])
+      setSandboxIndex(idx + 1)
+
       if (chess.inCheck()) playChessSound('check', soundEnabled)
       else if (moved.captured) playChessSound('capture', soundEnabled)
       else playChessSound('move', soundEnabled)
 
       idx++
-      playbackTimerRef.current = window.setTimeout(stepNext, 650)
+      playbackTimerRef.current = window.setTimeout(stepNext, 600)
     }
 
-    playbackTimerRef.current = window.setTimeout(stepNext, 180)
+    playbackTimerRef.current = window.setTimeout(stepNext, 160)
   }
 
   const topPlayerName = orientation === 'w' ? metadata.black : metadata.white
   const topPlayerElo = orientation === 'w' ? metadata.blackElo : metadata.whiteElo
   const bottomPlayerName = orientation === 'w' ? metadata.white : metadata.black
   const bottomPlayerElo = orientation === 'w' ? metadata.whiteElo : metadata.blackElo
+
+  const showNavBar = isSandbox || (inputMode === 'pgn' && analyzedMoves.length > 0)
+  const navAtStart = isSandbox ? sandboxIndex === 0 : currentPly === 0
+  const navAtEnd = isSandbox
+    ? sandboxIndex >= sandboxSteps.length - 1
+    : currentPly >= analyzedMoves.length
 
   return (
     <div className="min-h-screen bg-[#1b1a18] text-[#eceae6] flex flex-col">
@@ -546,18 +854,22 @@ export function App() {
                 }`}
               />
               <span className="text-xs sm:text-sm font-bold text-neutral-100 truncate">
-                {inputMode === 'fen' ? 'Pozisyon İncelemesi' : topPlayerName}
+                {inputMode === 'fen' && !isSandbox
+                  ? 'Pozisyon İncelemesi'
+                  : isSandbox
+                    ? 'Serbest İnceleme'
+                    : topPlayerName}
               </span>
-              {inputMode === 'pgn' && topPlayerElo && (
+              {!isSandbox && inputMode === 'pgn' && topPlayerElo && (
                 <span className="text-xs text-neutral-500 font-mono-chess">
                   ({topPlayerElo})
                 </span>
               )}
             </div>
-            {isAnalyzing && (
+            {(isAnalyzing || isSandboxAnalyzing) && (
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#81b64c]">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                {inputMode === 'pgn'
+                {isAnalyzing && inputMode === 'pgn'
                   ? `Analiz: ${progress.done}/${progress.total}`
                   : 'Stockfish Hesaplıyor...'}
               </div>
@@ -590,20 +902,20 @@ export function App() {
                 }`}
               />
               <span className="text-xs sm:text-sm font-bold text-neutral-100 truncate">
-                {inputMode === 'fen'
+                {inputMode === 'fen' || isSandbox
                   ? activeFen.split(' ')[1] === 'b'
                     ? 'Sıra: Siyah'
                     : 'Sıra: Beyaz'
                   : bottomPlayerName}
               </span>
-              {inputMode === 'pgn' && bottomPlayerElo && (
+              {!isSandbox && inputMode === 'pgn' && bottomPlayerElo && (
                 <span className="text-xs text-neutral-500 font-mono-chess">
                   ({bottomPlayerElo})
                 </span>
               )}
             </div>
 
-            {sandboxFen && (
+            {isSandbox && (
               <button
                 type="button"
                 onClick={exitSandbox}
@@ -615,46 +927,61 @@ export function App() {
             )}
           </div>
 
-          {/* Navigation Controls (for PGN mode) */}
-          {inputMode === 'pgn' && analyzedMoves.length > 0 && (
-            <div className="grid grid-cols-5 gap-1.5 pt-1">
+          {/* Navigation Controls (works in both PGN mode & Sandbox mode!) */}
+          {showNavBar && (
+            <div
+              className={`grid ${
+                isSandbox ? 'grid-cols-4' : 'grid-cols-5'
+              } gap-1.5 pt-1`}
+            >
               <button
                 type="button"
-                onClick={() => goToPly(0)}
-                disabled={currentPly === 0 && !sandboxFen}
-                title="Başa Dön"
+                onClick={() =>
+                  isSandbox ? goToSandboxIndex(0) : goToPly(0)
+                }
+                disabled={navAtStart}
+                title="Başa Dön (Home)"
                 className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
                 <ChevronsLeft className="w-5 h-5" />
               </button>
               <button
                 type="button"
-                onClick={() => goToPly(currentPly - 1)}
-                disabled={currentPly === 0 && !sandboxFen}
+                onClick={() =>
+                  isSandbox
+                    ? goToSandboxIndex(sandboxIndex - 1)
+                    : goToPly(currentPly - 1)
+                }
+                disabled={navAtStart}
                 title="Önceki Hamle (Sol Ok)"
                 className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
+
+              {!isSandbox && (
+                <button
+                  type="button"
+                  onClick={() => setIsAutoPlaying((p) => !p)}
+                  title={isAutoPlaying ? 'Duraklat' : 'Otomatik Oynat'}
+                  className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] flex items-center justify-center border border-white/8 transition-colors cursor-pointer"
+                >
+                  {isAutoPlaying ? (
+                    <Pause className="w-4 h-4 text-[#81b64c]" />
+                  ) : (
+                    <Play className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => {
-                  exitSandbox()
-                  setIsAutoPlaying((p) => !p)
-                }}
-                title={isAutoPlaying ? 'Duraklat' : 'Otomatik Oynat'}
-                className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] flex items-center justify-center border border-white/8 transition-colors cursor-pointer"
-              >
-                {isAutoPlaying ? (
-                  <Pause className="w-4 h-4 text-[#81b64c]" />
-                ) : (
-                  <Play className="w-4 h-4" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => goToPly(currentPly + 1)}
-                disabled={currentPly >= analyzedMoves.length && !sandboxFen}
+                onClick={() =>
+                  isSandbox
+                    ? goToSandboxIndex(sandboxIndex + 1)
+                    : goToPly(currentPly + 1)
+                }
+                disabled={navAtEnd}
                 title="Sonraki Hamle (Sağ Ok)"
                 className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
@@ -662,9 +989,13 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={() => goToPly(analyzedMoves.length)}
-                disabled={currentPly >= analyzedMoves.length && !sandboxFen}
-                title="Sona Git"
+                onClick={() =>
+                  isSandbox
+                    ? goToSandboxIndex(sandboxSteps.length - 1)
+                    : goToPly(analyzedMoves.length)
+                }
+                disabled={navAtEnd}
+                title="Sona Git (End)"
                 className="h-10 rounded-lg bg-[#262522] hover:bg-[#32302c] disabled:opacity-35 flex items-center justify-center border border-white/8 transition-colors cursor-pointer disabled:cursor-default"
               >
                 <ChevronsRight className="w-5 h-5" />
@@ -755,16 +1086,18 @@ export function App() {
                 mode={inputMode}
                 currentMove={currentMove}
                 fenAnalysis={fenAnalysis}
-                isSandbox={Boolean(sandboxFen)}
-                sandboxAnalysis={sandboxAnalysis}
+                sandboxSteps={sandboxSteps}
+                sandboxIndex={sandboxIndex}
                 isAnalyzingEngine={isAnalyzing || isSandboxAnalyzing}
                 showBestMoveArrow={showBestMoveArrow}
                 onToggleBestMoveArrow={() => setShowBestMoveArrow((v) => !v)}
                 onPlayBestContinuation={handlePlayBestContinuation}
+                onSelectSandboxIndex={goToSandboxIndex}
+                onPromoteSandboxToAnalysis={handlePromoteSandboxToAnalysis}
                 onExitSandbox={exitSandbox}
               />
 
-              {inputMode === 'pgn' && (
+              {inputMode === 'pgn' && !isSandbox && (
                 <>
                   <EvalChart
                     moves={analyzedMoves}
@@ -801,7 +1134,8 @@ export function App() {
                 </h2>
                 <p className="text-xs text-neutral-400 mt-0.5">
                   Chess.com veya Lichess&apos;ten kopyaladığınız PGN oyununu ya da tek bir
-                  pozisyonun FEN kodunu yapıştırın. Sistem türünü otomatik tanır.
+                  pozisyonun FEN kodunu yapıştırın. Dilerseniz sol tahtadan taş
+                  oynatarak doğrudan serbest incelemeye başlayabilirsiniz.
                 </p>
               </div>
 

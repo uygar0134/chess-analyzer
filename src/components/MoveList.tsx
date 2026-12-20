@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { AnalyzedMove } from '../types/chess'
 import { CLASSIFICATION_META } from '../utils/chessHelpers'
+import { ClassificationBadge } from './ClassificationBadge'
 
 interface MoveListProps {
   moves: AnalyzedMove[]
@@ -23,7 +24,6 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
     )
   }
 
-  // Group into pairs by moveNumber (or handle Black-first FEN PGNs cleanly)
   const rows: Array<{
     moveNumber: number
     white?: AnalyzedMove
@@ -47,7 +47,7 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
     if (!m) return <div />
     const isActive = currentPly === m.ply
     const meta = CLASSIFICATION_META[m.classification]
-    const showInlineBadge = m.classification !== 'good' && m.classification !== 'excellent'
+    const showBadge = m.classification !== 'good' && m.classification !== 'excellent'
 
     return (
       <button
@@ -62,14 +62,8 @@ export function MoveList({ moves, currentPly, onSelectPly }: MoveListProps) {
         }`}
       >
         <span className="truncate">{m.san}</span>
-        {showInlineBadge ? (
-          <span
-            style={{ backgroundColor: meta.color }}
-            title={meta.label}
-            className="min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center text-[9px] font-extrabold text-white shrink-0"
-          >
-            {meta.symbol}
-          </span>
+        {showBadge ? (
+          <ClassificationBadge classification={m.classification} size="xs" />
         ) : (
           <span
             style={{ color: meta.color }}

@@ -23,6 +23,7 @@ class StockfishService {
   private currentMultiPv = 2
   private activeSearch: PendingSearch | null = null
   private searchCounter = 0
+  private latestRequestedId = 0
   private queue: Promise<void> = Promise.resolve()
 
   private linesMap = new Map<number, EngineLine>()
@@ -79,7 +80,17 @@ class StockfishService {
   private handleMessage = (ev: MessageEvent<string>) => {
     const line = typeof ev.data === 'string' ? ev.data : String(ev.data)
     const search = this.activeSearch
-    if (!search || search.aborted) return
+    if (!search) return
+
+    // If search was aborted, consume messages until its bestmove arrives
+    // so the next queued search never receives leftover info/bestmove lines!
+    if (search.aborted) {
+      if (line.startsWith('bestmove ')) {
+        this.activeSearch = null
+        search.reject(new Error('ABORTED'))
+      }
+      return
+    }
 
     if (line.startsWith('info ')) {
       this.parseInfoLine(line, search)
@@ -93,7 +104,6 @@ class StockfishService {
   }
 
   private parseInfoLine(line: string, search: PendingSearch) {
-    // Skip aspiration window bounds if we want stable evals
     if (line.includes(' upperbound') || line.includes(' lowerbound')) {
       return
     }
@@ -161,12 +171,10 @@ class StockfishService {
   }
 
   public stopActive(): void {
+    this.latestRequestedId++
     if (this.activeSearch && !this.activeSearch.aborted) {
       this.activeSearch.aborted = true
       this.worker?.postMessage('stop')
-      const cancelled = this.activeSearch
-      this.activeSearch = null
-      cancelled.reject(new Error('ABORTED'))
     }
   }
 
@@ -176,7 +184,6 @@ class StockfishService {
     multiPv = 2,
     onProgress?: (partial: PositionAnalysis) => void
   ): Promise<PositionAnalysis> {
-    // Check terminal chess positions immediately without hanging Stockfish
     try {
       const chess = new Chess(fen)
       if (chess.isCheckmate()) {
@@ -188,7 +195,7 @@ class StockfishService {
           lines: [],
           score: {
             type: 'mate' as const,
-            value: chess.turn() === 'w' ? -1 : 1, // side to move is checkmated -> opponent wins
+            value: chess.turn() === 'w' ? -1 : 1,
           },
         })
       }
@@ -206,9 +213,18 @@ class StockfishService {
       return Promise.reject(new Error('Geçersiz FEN dizilimi'))
     }
 
+    const requestId = ++this.latestRequestedId
+
     const run = async (): Promise<PositionAnalysis> => {
+      if (requestId !== this.latestRequestedId) {
+        throw new Error('ABORTED')
+      }
+
       await this.ensureInit()
       if (!this.worker) throw new Error('Stockfish worker hazır değil')
+      if (requestId !== this.latestRequestedId) {
+        throw new Error('ABORTED')
+      }
 
       if (this.currentMultiPv !== multiPv) {
         this.currentMultiPv = multiPv

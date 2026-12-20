@@ -5,6 +5,7 @@ import {
   CLASSIFICATION_META,
   CLASSIFICATION_ORDER,
 } from '../utils/chessHelpers'
+import { ClassificationBadge } from './ClassificationBadge'
 
 interface SummaryTabProps {
   moves: AnalyzedMove[]
@@ -80,13 +81,8 @@ export function SummaryTab({
                 key={key}
                 className="grid grid-cols-[1fr_56px_56px] items-center px-3 py-2 text-xs hover:bg-white/[0.03]"
               >
-                <div className="flex items-center gap-2">
-                  <span
-                    style={{ backgroundColor: meta.color }}
-                    className="w-6 h-5 rounded flex items-center justify-center text-[10px] font-extrabold text-white shrink-0"
-                  >
-                    {meta.symbol}
-                  </span>
+                <div className="flex items-center gap-2.5">
+                  <ClassificationBadge classification={key} size="sm" />
                   <span className="font-medium text-neutral-200">{meta.label}</span>
                 </div>
                 <span
