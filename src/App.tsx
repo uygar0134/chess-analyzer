@@ -49,7 +49,7 @@ type SidebarTab = 'review' | 'summary' | 'import'
 export function App() {
   // Input & Mode state
   const [inputMode, setInputMode] = useState<InputMode>('pgn')
-  const [rawInput, setRawInput] = useState<string>(SAMPLE_PRESETS[0].content)
+  const [rawInput, setRawInput] = useState<string>('')
   const [depth, setDepth] = useState<number>(13)
   const [activeTab, setActiveTab] = useState<SidebarTab>('import')
   const [inputError, setInputError] = useState<string | null>(null)
