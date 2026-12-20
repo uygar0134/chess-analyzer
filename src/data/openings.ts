@@ -158,8 +158,8 @@ export const SAMPLE_PRESETS: SamplePreset[] = [
   },
   {
     id: 'fen-mate-tactic',
-    title: 'Taktik FEN: Siyah Oynar, 3 Hamlede Mat',
-    subtitle: 'Arka sıra matı temalı zorunlu kazanç pozisyonu',
+    title: 'Taktik FEN: Siyah Oynar, Vezir Kazancı',
+    subtitle: 'Şah çekerek rakip veziri düşüren taktik pozisyon',
     mode: 'fen',
     content: '3r2k1/p4ppp/8/8/3n4/2P5/PP2QPPP/4R1K1 b - - 0 1',
   },
