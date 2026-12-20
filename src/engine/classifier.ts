@@ -121,7 +121,9 @@ export function classifyMove(params: ClassifyParams): {
     }
   }
 
-  if (isOpeningBook && winLoss <= 3.5) {
+  // Opening book (Kitap): include classical/slightly passive ECO openings like
+  // Philidor (2... d6, ~+0.6) and sound gambits, while filtering outright blunders (e.g. Fool's Mate / Damiano).
+  if (isOpeningBook && winLoss <= 9.0) {
     return {
       classification: 'book',
       winProbBefore,
