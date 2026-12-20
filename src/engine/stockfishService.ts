@@ -1,0 +1,251 @@
+import { Chess } from 'chess.js'
+import type { EngineLine, EngineScore, PositionAnalysis } from '../types/chess'
+import {
+  getTurnFromFen,
+  normalizeScoreForWhite,
+  uciLineToSan,
+} from '../utils/chessHelpers'
+
+interface PendingSearch {
+  id: number
+  fen: string
+  depth: number
+  multiPv: number
+  aborted: boolean
+  onProgress?: (partial: PositionAnalysis) => void
+  resolve: (analysis: PositionAnalysis) => void
+  reject: (err: Error) => void
+}
+
+class StockfishService {
+  private worker: Worker | null = null
+  private readyPromise: Promise<void> | null = null
+  private currentMultiPv = 2
+  private activeSearch: PendingSearch | null = null
+  private searchCounter = 0
+  private queue: Promise<void> = Promise.resolve()
+
+  private linesMap = new Map<number, EngineLine>()
+  private highestDepth = 0
+
+  private ensureInit(): Promise<void> {
+    if (this.readyPromise) return this.readyPromise
+
+    this.readyPromise = new Promise<void>((resolve, reject) => {
+      try {
+        const baseUrl = import.meta.env.BASE_URL || './'
+        const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+        const workerUrl = `${normalizedBase}stockfish/stockfish-19-lite-single.js`
+        this.worker = new Worker(workerUrl)
+
+        let uciOk = false
+        let resolved = false
+
+        const onInitMessage = (ev: MessageEvent<string>) => {
+          const line = typeof ev.data === 'string' ? ev.data : String(ev.data)
+          if (!uciOk && line.includes('uciok')) {
+            uciOk = true
+            this.worker?.postMessage('setoption name Hash value 32')
+            this.worker?.postMessage(`setoption name MultiPV value ${this.currentMultiPv}`)
+            this.worker?.postMessage('isready')
+            return
+          }
+          if (uciOk && !resolved && line.includes('readyok')) {
+            resolved = true
+            this.worker?.removeEventListener('message', onInitMessage)
+            this.worker?.addEventListener('message', this.handleMessage)
+            resolve()
+          }
+        }
+
+        this.worker.addEventListener('message', onInitMessage)
+        this.worker.addEventListener('error', (err) => {
+          if (!resolved) {
+            this.readyPromise = null
+            reject(new Error(err.message || 'Stockfish motoru başlatılamadı'))
+          }
+        })
+
+        this.worker.postMessage('uci')
+      } catch (err) {
+        this.readyPromise = null
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+
+    return this.readyPromise
+  }
+
+  private handleMessage = (ev: MessageEvent<string>) => {
+    const line = typeof ev.data === 'string' ? ev.data : String(ev.data)
+    const search = this.activeSearch
+    if (!search || search.aborted) return
+
+    if (line.startsWith('info ')) {
+      this.parseInfoLine(line, search)
+    } else if (line.startsWith('bestmove ')) {
+      const parts = line.split(/\s+/)
+      const bestMoveUci = parts[1] && parts[1] !== '(none)' ? parts[1] : ''
+      const analysis = this.buildAnalysis(search.fen, bestMoveUci)
+      this.activeSearch = null
+      search.resolve(analysis)
+    }
+  }
+
+  private parseInfoLine(line: string, search: PendingSearch) {
+    // Skip aspiration window bounds if we want stable evals
+    if (line.includes(' upperbound') || line.includes(' lowerbound')) {
+      return
+    }
+
+    const depthMatch = line.match(/\bdepth\s+(\d+)/)
+    const multipvMatch = line.match(/\bmultipv\s+(\d+)/)
+    const scoreMatch = line.match(/\bscore\s+(cp|mate)\s+(-?\d+)/)
+    const pvMatch = line.match(/\bpv\s+(.+)$/)
+
+    if (!depthMatch || !scoreMatch || !pvMatch) return
+
+    const depth = parseInt(depthMatch[1], 10)
+    const multipv = multipvMatch ? parseInt(multipvMatch[1], 10) : 1
+    const rawType = scoreMatch[1] as 'cp' | 'mate'
+    const rawVal = parseInt(scoreMatch[2], 10)
+    const pvUci = pvMatch[1].trim().split(/\s+/).filter(Boolean)
+
+    if (pvUci.length === 0) return
+
+    const turn = getTurnFromFen(search.fen)
+    const score = normalizeScoreForWhite(rawType, rawVal, turn)
+    const pvSan = uciLineToSan(search.fen, pvUci, 6)
+
+    if (depth > this.highestDepth) {
+      this.highestDepth = depth
+    }
+
+    const prev = this.linesMap.get(multipv)
+    if (!prev || depth >= prev.depth) {
+      this.linesMap.set(multipv, {
+        multipv,
+        depth,
+        score,
+        pv: pvUci,
+        pvSan,
+      })
+    }
+
+    if (search.onProgress && multipv === 1) {
+      const partial = this.buildAnalysis(search.fen, pvUci[0] || '')
+      search.onProgress(partial)
+    }
+  }
+
+  private buildAnalysis(fen: string, bestMoveUci: string): PositionAnalysis {
+    const lines = Array.from(this.linesMap.values()).sort(
+      (a, b) => a.multipv - b.multipv
+    )
+    const top = lines[0]
+    const resolvedBestUci = bestMoveUci || top?.pv[0] || ''
+    const bestMoveSan =
+      top?.pvSan[0] ||
+      (resolvedBestUci ? uciLineToSan(fen, [resolvedBestUci], 1)[0] || resolvedBestUci : '')
+
+    const fallbackScore: EngineScore = top?.score ?? { type: 'cp', value: 0 }
+
+    return {
+      fen,
+      depth: this.highestDepth || top?.depth || 0,
+      bestMoveUci: resolvedBestUci,
+      bestMoveSan,
+      lines,
+      score: fallbackScore,
+    }
+  }
+
+  public stopActive(): void {
+    if (this.activeSearch && !this.activeSearch.aborted) {
+      this.activeSearch.aborted = true
+      this.worker?.postMessage('stop')
+      const cancelled = this.activeSearch
+      this.activeSearch = null
+      cancelled.reject(new Error('ABORTED'))
+    }
+  }
+
+  public analyzePosition(
+    fen: string,
+    depth = 14,
+    multiPv = 2,
+    onProgress?: (partial: PositionAnalysis) => void
+  ): Promise<PositionAnalysis> {
+    // Check terminal chess positions immediately without hanging Stockfish
+    try {
+      const chess = new Chess(fen)
+      if (chess.isCheckmate()) {
+        return Promise.resolve({
+          fen,
+          depth,
+          bestMoveUci: '',
+          bestMoveSan: '',
+          lines: [],
+          score: {
+            type: 'mate' as const,
+            value: chess.turn() === 'w' ? -1 : 1, // side to move is checkmated -> opponent wins
+          },
+        })
+      }
+      if (chess.isDraw() || chess.isStalemate()) {
+        return Promise.resolve({
+          fen,
+          depth,
+          bestMoveUci: '',
+          bestMoveSan: '',
+          lines: [],
+          score: { type: 'cp', value: 0 },
+        })
+      }
+    } catch {
+      return Promise.reject(new Error('Geçersiz FEN dizilimi'))
+    }
+
+    const run = async (): Promise<PositionAnalysis> => {
+      await this.ensureInit()
+      if (!this.worker) throw new Error('Stockfish worker hazır değil')
+
+      if (this.currentMultiPv !== multiPv) {
+        this.currentMultiPv = multiPv
+        this.worker.postMessage(`setoption name MultiPV value ${multiPv}`)
+      }
+
+      this.linesMap.clear()
+      this.highestDepth = 0
+
+      return new Promise<PositionAnalysis>((resolve, reject) => {
+        const id = ++this.searchCounter
+        this.activeSearch = {
+          id,
+          fen,
+          depth,
+          multiPv,
+          aborted: false,
+          onProgress,
+          resolve,
+          reject,
+        }
+        this.worker?.postMessage(`position fen ${fen}`)
+        this.worker?.postMessage(`go depth ${depth}`)
+      })
+    }
+
+    const next = this.queue.then(run, run)
+    this.queue = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  public newGame(): void {
+    this.worker?.postMessage('ucinewgame')
+  }
+}
+
+export const stockfishService = new StockfishService()
