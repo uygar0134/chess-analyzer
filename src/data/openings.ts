@@ -133,7 +133,7 @@ export const SAMPLE_PRESETS: SamplePreset[] = [
   {
     id: 'opera-game',
     title: 'Opera Oyunu (Morphy, 1858)',
-    subtitle: 'Parlak fedalar ve klasik mat hücumu içeren efsanevi PGN',
+    subtitle: 'Harika fedalar ve klasik mat hücumu içeren efsanevi PGN',
     mode: 'pgn',
     content: `[Event "Paris Opera"]
 [Site "Paris FRA"]

@@ -75,7 +75,7 @@ export const CLASSIFICATION_ORDER: MoveClassification[] = [
 export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta> = {
   brilliant: {
     id: 'brilliant',
-    label: 'Parlak',
+    label: 'Harika',
     symbol: '!!',
     color: '#1baca6',
     bg: 'rgba(27, 172, 166, 0.16)',
@@ -84,7 +84,7 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   great: {
     id: 'great',
-    label: 'Harika',
+    label: 'Müthiş',
     symbol: '!',
     color: '#5c8bb0',
     bg: 'rgba(92, 139, 176, 0.18)',

@@ -265,8 +265,8 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
 
   // Build Headline
   const headlineMap: Record<MoveClassification, string> = {
-    brilliant: `${move.san} parlak bir feda hamlesi!`,
-    great: `${move.san} harika ve tek doğru hamle!`,
+    brilliant: `${move.san} harika bir feda hamlesi!`,
+    great: `${move.san} müthiş ve tek doğru hamle!`,
     best: `${move.san} pozisyondaki en iyi hamle`,
     excellent: `${move.san} mükemmel bir hamle`,
     good: `${move.san} sağlam bir hamle`,
