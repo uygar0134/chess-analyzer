@@ -121,6 +121,22 @@ export function detectOpeningBySanHistory(sanList: string[]): OpeningEntry | nul
   return bestMatch
 }
 
+/**
+ * Returns true only if the current exact move sequence matches a known book line
+ * (exact match or prefix of a deeper book entry), preventing post-deviation moves
+ * from being tagged as "Kitap".
+ */
+export function isMoveInOpeningBook(sanList: string[]): boolean {
+  const joined = sanList.join(' ')
+  if (!joined) return false
+  for (const entry of OPENINGS_TR) {
+    if (entry.moves === joined || entry.moves.startsWith(joined + ' ')) {
+      return true
+    }
+  }
+  return false
+}
+
 export interface SamplePreset {
   id: string
   title: string

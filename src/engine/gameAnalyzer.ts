@@ -1,5 +1,8 @@
 import { Chess, type Move } from 'chess.js'
-import { detectOpeningBySanHistory } from '../data/openings'
+import {
+  detectOpeningBySanHistory,
+  isMoveInOpeningBook,
+} from '../data/openings'
 import type {
   AnalyzedMove,
   ClassificationCounts,
@@ -10,7 +13,9 @@ import {
   extractPgnMetadata,
   moveAccuracyFromWinLoss,
   sanitizePgnInput,
+  scoreToWinProbForColor,
   uciLineToSan,
+  uciToMoveObj,
 } from '../utils/chessHelpers'
 import { classifyMove } from './classifier'
 import { generateTurkishCoach } from './coach'
@@ -104,6 +109,7 @@ export async function analyzeFullGame(
   const analyzed: AnalyzedMove[] = []
   const sanHistory: string[] = []
   let lastKnownOpening: string | undefined
+  let stillInBook = true
 
   const board = new Chess(parsed.initialFen)
   let evalBefore: PositionAnalysis = await stockfishService.analyzePosition(
@@ -135,13 +141,64 @@ export async function analyzeFullGame(
     const fenAfter = board.fen()
     sanHistory.push(applied.san)
 
-    const evalAfter = await stockfishService.analyzePosition(fenAfter, depth, 2)
+    let evalAfter = await stockfishService.analyzePosition(fenAfter, depth, 2)
     if (signal.aborted) throw new Error('ABORTED')
 
+    // 1-ply horizon sanity check: if a sharp check or capture looks like a sudden drop
+    // (e.g. shallow pruning missing a quiet mate follow-up like 15. Bxd7+ -> 16. Qb8+!),
+    // verify the opponent's best reply 1 ply deeper.
+    const preWin = scoreToWinProbForColor(
+      evalBefore.lines[0]?.score ?? evalBefore.score,
+      applied.color
+    )
+    const postWin = scoreToWinProbForColor(evalAfter.score, applied.color)
+    if (
+      (applied.captured || board.inCheck()) &&
+      preWin - postWin >= 10 &&
+      evalAfter.bestMoveUci
+    ) {
+      const parsedReply = uciToMoveObj(evalAfter.bestMoveUci)
+      if (parsedReply) {
+        const replyBoard = new Chess(fenAfter)
+        const replyMove = replyBoard.move(parsedReply)
+        if (replyMove) {
+          const deeper = await stockfishService.analyzePosition(
+            replyBoard.fen(),
+            Math.min(10, depth),
+            1
+          )
+          if (signal.aborted) throw new Error('ABORTED')
+          const deeperWin = scoreToWinProbForColor(deeper.score, applied.color)
+          const findsMateForUs =
+            deeper.score.type === 'mate' &&
+            ((applied.color === 'w' && deeper.score.value > 0) ||
+              (applied.color === 'b' && deeper.score.value < 0))
+          if (findsMateForUs || deeperWin - postWin >= 15) {
+            evalAfter = {
+              ...evalAfter,
+              score: deeper.score,
+              lines:
+                evalAfter.lines.length > 0
+                  ? [
+                      { ...evalAfter.lines[0], score: deeper.score },
+                      ...evalAfter.lines.slice(1),
+                    ]
+                  : evalAfter.lines,
+            }
+          }
+        }
+      }
+    }
+
     const openingMatch =
-      i < 16 ? detectOpeningBySanHistory(sanHistory) : null
+      i < 20 ? detectOpeningBySanHistory(sanHistory) : null
     if (openingMatch) {
       lastKnownOpening = `${openingMatch.eco} — ${openingMatch.name}`
+    }
+
+    const inBookHere = stillInBook && isMoveInOpeningBook(sanHistory)
+    if (!inBookHere) {
+      stillInBook = false
     }
 
     const prevClassification = analyzed[i - 1]?.classification
@@ -151,7 +208,7 @@ export async function analyzeFullGame(
       fenAfter,
       evalBefore,
       evalAfter,
-      isOpeningBook: Boolean(openingMatch),
+      isOpeningBook: inBookHere,
       prevClassification,
     })
 

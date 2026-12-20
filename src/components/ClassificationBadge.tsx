@@ -147,10 +147,8 @@ export function ClassificationBadge({
       style={{
         boxShadow:
           classification === 'brilliant'
-            ? '0 0 16px rgba(27, 172, 166, 0.72), 0 3px 8px rgba(0,0,0,0.55)'
-            : classification === 'blunder'
-              ? '0 0 14px rgba(202, 52, 49, 0.62), 0 3px 8px rgba(0,0,0,0.55)'
-              : '0 3px 8px rgba(0,0,0,0.5)',
+            ? '0 0 12px rgba(27, 172, 166, 0.55), 0 2px 5px rgba(0,0,0,0.3)'
+            : '0 2px 5px rgba(0,0,0,0.28)',
       }}
     >
       <svg viewBox="0 0 32 32" className="w-full h-full">

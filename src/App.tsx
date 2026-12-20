@@ -24,7 +24,11 @@ import { EvalBar } from './components/EvalBar'
 import { EvalChart } from './components/EvalChart'
 import { MoveList } from './components/MoveList'
 import { SummaryTab } from './components/SummaryTab'
-import { detectOpeningBySanHistory, SAMPLE_PRESETS } from './data/openings'
+import {
+  detectOpeningBySanHistory,
+  isMoveInOpeningBook,
+  SAMPLE_PRESETS,
+} from './data/openings'
 import { classifyMove } from './engine/classifier'
 import { generateTurkishCoach } from './engine/coach'
 import {
@@ -571,8 +575,12 @@ export function App() {
 
       // Detect opening if starting from initial standard position
       const sanHistory = nextSteps.slice(1).map((s) => s.move?.san ?? s.pendingMove?.san ?? '')
+      const inBookHere =
+        baseSteps[0].fen === START_FEN &&
+        newStepIndex <= 16 &&
+        isMoveInOpeningBook(sanHistory)
       const openingMatch =
-        baseSteps[0].fen === START_FEN && newStepIndex <= 16
+        baseSteps[0].fen === START_FEN && newStepIndex <= 20
           ? detectOpeningBySanHistory(sanHistory)
           : null
 
@@ -583,7 +591,7 @@ export function App() {
         fenAfter: nextFen,
         evalBefore,
         evalAfter,
-        isOpeningBook: Boolean(openingMatch),
+        isOpeningBook: inBookHere,
         prevClassification,
       })
 

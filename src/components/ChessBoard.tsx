@@ -57,7 +57,6 @@ interface DragState {
   currX: number
   currY: number
   hasMoved: boolean
-  wasAlreadySelected: boolean
   squareSize: number
 }
 
@@ -102,6 +101,7 @@ export function ChessBoard({
   onUserMove,
 }: ChessBoardProps) {
   const boardRef = useRef<HTMLDivElement | null>(null)
+  const suppressClickUntilRef = useRef<number>(0)
   const [selectedSq, setSelectedSq] = useState<Square | null>(null)
   const [drag, setDrag] = useState<DragState | null>(null)
   const [hoverSq, setHoverSq] = useState<Square | null>(null)
@@ -119,7 +119,6 @@ export function ChessBoard({
     }
   }, [fen])
 
-  // Clear selection if position changes externally
   useEffect(() => {
     setSelectedSq(null)
     setDrag(null)
@@ -142,7 +141,7 @@ export function ChessBoard({
     return null
   }, [boardMatrix, chess])
 
-  const activeSourceSq = drag?.from ?? selectedSq
+  const activeSourceSq = drag?.hasMoved ? drag.from : selectedSq
 
   const legalTargets = useMemo(() => {
     if (!activeSourceSq || !interactive) return new Map<Square, boolean>()
@@ -170,15 +169,12 @@ export function ChessBoard({
     return true
   }
 
-  // Keep latest callbacks/state accessible during global pointer drag
   const latestRef = useRef({
     drag,
     orientation,
-    selectedSq,
-    legalTargets,
     tryMove,
   })
-  latestRef.current = { drag, orientation, selectedSq, legalTargets, tryMove }
+  latestRef.current = { drag, orientation, tryMove }
 
   useEffect(() => {
     if (!drag) return
@@ -186,10 +182,11 @@ export function ChessBoard({
     const onPointerMove = (e: PointerEvent) => {
       const curr = latestRef.current.drag
       if (!curr) return
+      // Require 14px movement before entering drag mode so normal clicks never turn into accidental drags
       const movedEnough =
-        curr.hasMoved || Math.hypot(e.clientX - curr.startX, e.clientY - curr.startY) > 5
+        curr.hasMoved || Math.hypot(e.clientX - curr.startX, e.clientY - curr.startY) >= 14
 
-      if (boardRef.current) {
+      if (movedEnough && boardRef.current) {
         const rect = boardRef.current.getBoundingClientRect()
         setHoverSq(
           clientPointToSquare(
@@ -201,42 +198,36 @@ export function ChessBoard({
         )
       }
 
-      setDrag((prev) =>
-        prev
-          ? {
-              ...prev,
-              currX: e.clientX,
-              currY: e.clientY,
-              hasMoved: movedEnough,
-            }
-          : null
-      )
+      if (movedEnough !== curr.hasMoved || movedEnough) {
+        setDrag((prev) =>
+          prev
+            ? {
+                ...prev,
+                currX: e.clientX,
+                currY: e.clientY,
+                hasMoved: movedEnough,
+              }
+            : null
+        )
+      }
     }
 
     const onPointerUp = (e: PointerEvent) => {
       const { drag: curr, orientation: orient } = latestRef.current
       if (!curr) return
 
-      const rect = boardRef.current?.getBoundingClientRect()
-      const targetSq = rect
-        ? clientPointToSquare(e.clientX, e.clientY, rect, orient)
-        : null
-
       setDrag(null)
       setHoverSq(null)
 
       if (curr.hasMoved) {
+        suppressClickUntilRef.current = performance.now() + 140
+        const rect = boardRef.current?.getBoundingClientRect()
+        const targetSq = rect
+          ? clientPointToSquare(e.clientX, e.clientY, rect, orient)
+          : null
         if (targetSq && targetSq !== curr.from) {
           latestRef.current.tryMove(curr.from, targetSq)
         }
-        return
-      }
-
-      // Quick tap/click without dragging: toggle selection only if it was already selected before pointerdown
-      if (curr.wasAlreadySelected) {
-        setSelectedSq(null)
-      } else {
-        setSelectedSq(curr.from)
       }
     }
 
@@ -255,19 +246,13 @@ export function ChessBoard({
   const displayFiles = orientation === 'w' ? FILES : [...FILES].reverse()
 
   const handleSquarePointerDown = (e: React.PointerEvent, sq: Square) => {
-    if (!interactive || e.button !== 0) return
-
-    // If a friendly piece is already selected and user clicks a legal destination square,
-    // execute the move IMMEDIATELY on pointerdown for zero-latency feel!
-    if (selectedSq && legalTargets.has(sq)) {
-      e.preventDefault()
-      tryMove(selectedSq, sq)
-      return
-    }
+    if (!interactive) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
 
     const piece = chess.get(sq)
+    // Only track drag if pressing down on a piece of the side-to-move,
+    // and NOT if another piece is already selected and sq is a legal target (wait: own piece isn't a legal target anyway)
     if (piece && piece.color === chess.turn()) {
-      e.preventDefault()
       const rect = boardRef.current?.getBoundingClientRect()
       const squareSize = rect ? rect.width / 8 : 64
       setDrag({
@@ -279,9 +264,27 @@ export function ChessBoard({
         currX: e.clientX,
         currY: e.clientY,
         hasMoved: false,
-        wasAlreadySelected: selectedSq === sq,
         squareSize,
       })
+    }
+  }
+
+  const handleSquareClick = (sq: Square) => {
+    if (!interactive) return
+    if (performance.now() < suppressClickUntilRef.current) return
+
+    if (selectedSq && legalTargets.has(sq)) {
+      tryMove(selectedSq, sq)
+      return
+    }
+
+    if (selectedSq === sq) {
+      setSelectedSq(null)
+      return
+    }
+
+    const piece = chess.get(sq)
+    if (piece && piece.color === chess.turn()) {
       setSelectedSq(sq)
     } else {
       setSelectedSq(null)
@@ -319,6 +322,7 @@ export function ChessBoard({
               <div
                 key={sq}
                 onPointerDown={(e) => handleSquarePointerDown(e, sq)}
+                onClick={() => handleSquareClick(sq)}
                 style={{
                   backgroundColor: isLight ? colors.light : colors.dark,
                 }}
@@ -387,9 +391,9 @@ export function ChessBoard({
                   <div className="absolute inset-[6%] z-20 rounded-full border-[5px] border-black/24 pointer-events-none" />
                 )}
 
-                {/* Chess.com-style Glossy Classification Badge */}
+                {/* Classification Badge without outer black ring */}
                 {hasBadge && moveBadge && (
-                  <div className="absolute -top-0.5 -right-0.5 z-30 pointer-events-none ring-2 ring-[#1b1a18] rounded-full">
+                  <div className="absolute -top-0.5 -right-0.5 z-30 pointer-events-none flex items-center justify-center">
                     <ClassificationBadge
                       classification={moveBadge.classification}
                       size="sm"

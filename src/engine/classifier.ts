@@ -28,9 +28,13 @@ export function detectGenuineSacrifice(
   move: Move,
   fenAfter: string,
   winProbBefore: number,
-  winProbAfter: number
+  winProbAfter: number,
+  isMateLine = false
 ): boolean {
-  if (winProbBefore >= 96 || winProbAfter < 44) return false
+  if (winProbAfter < 44) return false
+  // Allow checkmating / mate-forcing sacrifices even in already winning positions,
+  // but skip trivial mop-up moves when already >96% winning without a mate sac.
+  if (winProbBefore >= 96 && !isMateLine) return false
 
   try {
     const afterBoard = new Chess(fenAfter)
@@ -60,6 +64,9 @@ export function detectGenuineSacrifice(
       if (recaptures.length === 0) {
         // Piece is completely undefended!
         if (targetVal - capturedVal >= 2) return true
+      } else if (isMateLine && targetVal >= 5 && oppCap.to === move.to) {
+        // Direct sacrifice of Rook/Queen on the destination square forcing mate (e.g. Qb8+ Nxb8 Rd8#)
+        if (targetVal - capturedVal >= 4) return true
       } else if (attackerVal + 1.2 < targetVal) {
         // Opponent wins the exchange (e.g., pawn takes knight/bishop, minor takes rook/queen)
         const netLoss = targetVal - attackerVal
@@ -121,9 +128,13 @@ export function classifyMove(params: ClassifyParams): {
   }
 
   // Brilliant (!!): genuine piece sacrifice that stays best/near-best
+  const isMateAfter =
+    scoreAfter.type === 'mate' &&
+    ((color === 'w' && scoreAfter.value > 0) ||
+      (color === 'b' && scoreAfter.value < 0))
   if (
     winLoss <= 2.8 &&
-    detectGenuineSacrifice(move, fenAfter, winProbBefore, winProbAfter)
+    detectGenuineSacrifice(move, fenAfter, winProbBefore, winProbAfter, isMateAfter)
   ) {
     return {
       classification: 'brilliant',

@@ -5,11 +5,9 @@ import type {
   PositionAnalysis,
 } from '../types/chess'
 import {
-  formatScoreVerboseTr,
   PIECE_ACC,
   PIECE_CAP,
   PIECE_NOM,
-  PIECE_POSS_ACC,
   PIECE_VALUES,
   uciToMoveObj,
 } from '../utils/chessHelpers'
@@ -38,12 +36,25 @@ function findForkTargets(
   toSquare: Square,
   attackerColor: Color
 ): Array<{ square: Square; piece: PieceSymbol }> {
-  const attacked = getAttackedEnemyPieces(chessAfter, toSquare, attackerColor)
   const moverPiece = chessAfter.get(toSquare)
   if (!moverPiece) return []
 
+  // Don't claim a fork if the piece itself is immediately lost to a lower/undefended capture without giving check
+  if (!chessAfter.inCheck()) {
+    const oppCaps = chessAfter
+      .moves({ verbose: true })
+      .filter((m) => m.to === toSquare && m.captured)
+    if (oppCaps.length > 0) {
+      const lowestAttacker = Math.min(...oppCaps.map((m) => PIECE_VALUES[m.piece]))
+      const defended = chessAfter.isAttacked(toSquare, attackerColor)
+      if (!defended || lowestAttacker + 0.8 < PIECE_VALUES[moverPiece.type]) {
+        return []
+      }
+    }
+  }
+
+  const attacked = getAttackedEnemyPieces(chessAfter, toSquare, attackerColor)
   const moverVal = PIECE_VALUES[moverPiece.type]
-  // Valuable if target is higher value, King, or undefended
   const valuable = attacked.filter((t) => {
     const tVal = PIECE_VALUES[t.piece]
     const undef = isSquareUndefended(
@@ -59,6 +70,7 @@ function findForkTargets(
 }
 
 function findNewlyHangingFriendlyPiece(
+  move: Move,
   fenBefore: string,
   fenAfter: string,
   color: Color,
@@ -68,8 +80,9 @@ function findNewlyHangingFriendlyPiece(
     const before = new Chess(fenBefore)
     const after = new Chess(fenAfter)
     const enemy: Color = color === 'w' ? 'b' : 'w'
+    const capturedVal = move.captured ? PIECE_VALUES[move.captured] : 0
 
-    // Priority 1: Check the moved piece itself
+    // Priority 1: Check if the moved piece itself is lost for free or bad material loss
     const movedPiece = after.get(movedTo)
     if (movedPiece && movedPiece.type !== 'k' && movedPiece.type !== 'p') {
       const oppCaps = after
@@ -80,11 +93,21 @@ function findNewlyHangingFriendlyPiece(
           ...oppCaps.map((m) => PIECE_VALUES[m.piece])
         )
         const isDef = after.isAttacked(movedTo, color)
-        if (!isDef || lowestAttacker + 0.8 < PIECE_VALUES[movedPiece.type]) {
+        const movedVal = PIECE_VALUES[movedPiece.type]
+
+        // Only report as hanging if it loses net material (skip equal trades like Bxf3 -> Qxf3!)
+        if (!isDef && movedVal - capturedVal >= 1.5) {
           return {
             square: movedTo,
             piece: movedPiece.type,
-            attackedByLower: isDef && lowestAttacker + 0.8 < PIECE_VALUES[movedPiece.type],
+            attackedByLower: false,
+          }
+        }
+        if (isDef && lowestAttacker + 0.8 < movedVal && movedVal - lowestAttacker - capturedVal >= 1.2) {
+          return {
+            square: movedTo,
+            piece: movedPiece.type,
+            attackedByLower: true,
           }
         }
       }
@@ -113,6 +136,23 @@ function findNewlyHangingFriendlyPiece(
   return null
 }
 
+function describePositionGoalForMover(scoreBefore: EngineScore, color: Color): string {
+  if (scoreBefore.type === 'mate') {
+    const moverMates =
+      (color === 'w' && scoreBefore.value > 0) ||
+      (color === 'b' && scoreBefore.value < 0)
+    return moverMates
+      ? 'kazanca giden zorunlu yolu koruyordu'
+      : 'savunmada kalıp matı geciktiriyordu'
+  }
+  const cpForMover = color === 'w' ? scoreBefore.value : -scoreBefore.value
+  if (cpForMover >= 150) return 'mevcut üstünlüğü koruyordu'
+  if (cpForMover >= 50) return 'konumdaki baskıyı ve inisiyatifi sürdürüyordu'
+  if (cpForMover > -60) return 'oyundaki dengeyi koruyordu'
+  if (cpForMover > -200) return 'konumu savunmada tutuyordu'
+  return 'kayıpları sınırlayıp direnme şansı veriyordu'
+}
+
 function describeBestMoveReason(
   fenBefore: string,
   bestMoveUci: string,
@@ -133,7 +173,7 @@ function describeBestMoveReason(
 
     // 1. Mate check
     if (chess.isCheckmate()) {
-      return `Bunun yerine ${bestMoveSan} oynayarak doğrudan şah mat yapabilirdiniz!`
+      return `Bunun yerine ${bestMoveSan} oynanarak doğrudan şah mat yapılabiliyordu!`
     }
     if (
       scoreBefore.type === 'mate' &&
@@ -141,7 +181,7 @@ function describeBestMoveReason(
         (color === 'b' && scoreBefore.value < 0))
     ) {
       const mCount = Math.abs(scoreBefore.value)
-      return `Bunun yerine ${bestMoveSan} ile ${mCount} hamlede zorunlu mat vardı.`
+      return `Bunun yerine ${bestMoveSan} ile ${mCount} hamlede zorunlu mat bulunuyordu.`
     }
 
     // 2. Fork with best move
@@ -150,42 +190,43 @@ function describeBestMoveReason(
       const names = forkTargets
         .slice(0, 2)
         .map((t) => `${t.square} karesindeki ${PIECE_ACC[t.piece]}`)
-      return `En iyi hamle ${bestMoveSan} idi; bu hamleyle rakibin ${names[0]} ve ${names[1]} aynı anda çatala düşürebilirdiniz.`
+      return `En iyi hamle ${bestMoveSan} idi; bu hamle rakibin ${names[0]} ve ${names[1]} aynı anda çatala düşürüyordu.`
     }
 
-    // 3. Capturing undefended or high-value piece
+    // 3. Capturing undefended or higher-value piece
     if (bestMove.captured) {
       const capName = PIECE_ACC[bestMove.captured]
       const capSq = bestMove.to
-      const wasUndef = !new Chess(fenBefore).isAttacked(
-        capSq,
-        color === 'w' ? 'b' : 'w'
-      )
+      const wasUndef = !chess.isAttacked(capSq, color === 'w' ? 'b' : 'w')
       if (wasUndef && bestMove.captured !== 'p') {
-        return `Bunun yerine ${bestMoveSan} ile ${capSq} karesindeki korumasız ${capName} bedavaya alabilirdiniz.`
+        return `Bunun yerine ${bestMoveSan} ile ${capSq} karesindeki korumasız ${capName} almak mümkündü.`
       }
       if (PIECE_VALUES[bestMove.captured] > PIECE_VALUES[bestMove.piece]) {
-        return `Bunun yerine ${bestMoveSan} oynayarak rakibin değerli ${capName} (${capSq}) kazanmak çok daha güçlüydü.`
+        return `Bunun yerine ${bestMoveSan} oynayarak ${capSq} karesindeki daha değerli ${capName} kazanmak çok daha güçlüydü.`
       }
     }
 
     // 4. Castling / check / promotion
     if (bestMove.flags.includes('k') || bestMove.flags.includes('q')) {
-      return `Bunun yerine ${bestMoveSan} ile rok atarak şahınızı güvenceye almak ve kalenizi oyuna sokmak daha doğruydu.`
+      return `Bunun yerine ${bestMoveSan} ile rok atarak şahı güvenceye almak ve kaleyi oyuna sokmak daha doğruydu.`
     }
 
     if (chess.inCheck()) {
       const lineStr = bestLineSan.slice(0, 3).join(' ')
-      return `En iyi hamle ${bestMoveSan} idi; şah çekerek inisiyatifi ele geçiriyor ve (${lineStr}) devamıyla üstünlük sağlıyordu.`
+      return `En iyi hamle ${bestMoveSan} idi; şah çekerek tempoyu elinde tutuyor${lineStr ? ` ve (${lineStr}) devamıyla` : ''} ${describePositionGoalForMover(scoreBefore, color)}.`
     }
 
     if (bestMove.promotion) {
       return `Bunun yerine ${bestMoveSan} ile piyonu terfi ettirmek büyük avantaj kazandırıyordu.`
     }
 
-    // 5. General line continuation
+    // 5. General line continuation (always tailored to the moving player's perspective!)
     const preview = bestLineSan.slice(0, 4).join(' ')
-    return `En iyi hamle ${bestMoveSan} idi. Önerilen devam yolu (${preview}) ile ${formatScoreVerboseTr(scoreBefore).toLowerCase()} durumu korunuyordu.`
+    const goal = describePositionGoalForMover(scoreBefore, color)
+    if (preview && preview !== bestMoveSan) {
+      return `En iyi hamle ${bestMoveSan} idi; önerilen (${preview}) devam yolu ${goal}.`
+    }
+    return `En iyi hamle ${bestMoveSan} idi; bu hamle ${goal}.`
   } catch {
     return `En iyi hamle ${bestMoveSan} idi.`
   }
@@ -193,7 +234,8 @@ function describeBestMoveReason(
 
 function describeOpponentPunishment(
   evalAfter: PositionAnalysis,
-  fenAfter: string
+  fenAfter: string,
+  playedMove: Move
 ): string | null {
   const replyUci = evalAfter.bestMoveUci
   const replySan = evalAfter.bestMoveSan
@@ -210,12 +252,24 @@ function describeOpponentPunishment(
       return `Rakip bir sonraki hamlede ${replySan} ile şah mat edebiliyor!`
     }
     if (reply.captured) {
-      return `Rakip ${replySan} hamlesiyle ${reply.to} karesindeki ${PIECE_POSS_ACC[reply.captured]} alarak üstünlük kurabiliyor.`
+      const moverColor = reply.color
+      const targetColor: Color = moverColor === 'w' ? 'b' : 'w'
+      const isRecapturable = chess.isAttacked(reply.to, targetColor)
+      const capVal = PIECE_VALUES[reply.captured]
+      const repVal = PIECE_VALUES[reply.piece]
+      const prevCapVal = playedMove.captured ? PIECE_VALUES[playedMove.captured] : 0
+      const isSimpleTradeRecapture =
+        reply.to === playedMove.to &&
+        Boolean(playedMove.captured) &&
+        capVal - prevCapVal < 1.5
+      if (!isSimpleTradeRecapture && (!isRecapturable || capVal > repVal + 0.8)) {
+        return `Rakip ${replySan} hamlesiyle ${reply.to} karesindeki ${PIECE_ACC[reply.captured]} net olarak kazanabiliyor.`
+      }
     }
     if (chess.inCheck()) {
-      return `Rakip ${replySan} ile şah çekip güçlü bir hücum başlatabiliyor.`
+      return `Rakip ${replySan} ile şah çekip güçlü bir karşı saldırı başlatabiliyor.`
     }
-    return `Rakip ${replySan} hamlesiyle konumdaki inisiyatifi ele geçiriyor.`
+    return `Rakip ${replySan} hamlesiyle oyunun kontrolünü ve inisiyatifi ele geçiriyor.`
   } catch {
     return null
   }
@@ -236,7 +290,6 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
   const tags: string[] = []
   const chessAfter = new Chess(fenAfter)
   const moverName = PIECE_CAP[move.piece]
-  const moverNom = PIECE_NOM[move.piece]
 
   // Collect tactical tags
   if (chessAfter.isCheckmate()) tags.push('Şah Mat')
@@ -251,6 +304,7 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
   if (forks.length >= 2) tags.push('Çatal')
 
   const hanging = findNewlyHangingFriendlyPiece(
+    move,
     fenBefore,
     fenAfter,
     move.color,
@@ -278,7 +332,7 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
   }
   const headline = headlineMap[classification]
 
-  // Build action phrase for what this move did
+  // Build clean action phrase
   const actionParts: string[] = []
   if (move.flags.includes('k')) {
     actionParts.push('Kısa rok atarak şahı güvenli bölgeye aldı ve kaleyi oyuna bağladı.')
@@ -286,11 +340,11 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
     actionParts.push('Uzun rok atarak şahı güvene aldı ve kaleyi merkez hattına getirdi.')
   } else if (move.promotion) {
     actionParts.push(
-      `Piyonunu ${move.to} karesinde ${PIECE_NOM[move.promotion]} taşına terfi ettirdi.`
+      `Piyon ${move.to} karesinde ${PIECE_NOM[move.promotion]} taşına terfi etti.`
     )
   } else if (move.captured) {
     actionParts.push(
-      `${moverName} ile ${move.to} karesindeki rakip ${PIECE_ACC[move.captured]} aldı.`
+      `${moverName} ile ${move.to} karesindeki ${PIECE_ACC[move.captured]} aldı.`
     )
   } else {
     actionParts.push(`${moverName} ${move.to} karesine oynandı.`)
@@ -299,7 +353,7 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
   if (chessAfter.isCheckmate()) {
     return {
       headline: `${move.san} ile Şah Mat!`,
-      explanation: `${actionParts.join(' ')} Rakip şahın kaçacak hiçbir karesi kalmadı ve oyun kazanıldı.`,
+      explanation: `${actionParts[0]} Rakip şahın kaçacak hiçbir karesi kalmadı ve oyun kazanıldı.`,
       tacticalTags: tags,
     }
   }
@@ -307,7 +361,7 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
   if (classification === 'book') {
     const openingText = openingName
       ? `Bu hamle "${openingName}" açılış teorisinin bilinen bir devam yoludur.`
-      : 'Bilinen açılış teorisine uygun, gelişim ve merkez kontrolünü destekleyen standart bir hamle.'
+      : 'Bilinen açılış teorisine uygun, gelişim ve merkez kontrolünü destekleyen standart bir hamledir.'
     return {
       headline,
       explanation: `${openingText} ${actionParts[0]}`,
@@ -323,7 +377,7 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
         : ''
     return {
       headline,
-      explanation: `Muhteşem bir taş fedası! Rakip bu fedayı kabul etse bile konumunuz kazanca gidiyor.${extra}${pvStr ? ` Güçlü devam yolu: ${pvStr}.` : ''}`,
+      explanation: `Muhteşem bir taş fedası! Rakip bu fedayı kabul etse bile konum kazanca gidiyor.${extra}${pvStr ? ` Güçlü devam yolu: ${pvStr}.` : ''}`,
       tacticalTags: tags,
     }
   }
@@ -368,14 +422,14 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
 
   if (classification === 'miss') {
     problemParts.push(
-      `Rakibin zayıf hamlesinin ardından elinize geçen net fırsatı değerlendiremediniz.`
+      `Rakibin hatasının ardından ortaya çıkan net fırsatı değerlendiremedi.`
     )
   } else if (hanging) {
     if (hanging.square === move.to) {
       problemParts.push(
         hanging.attackedByLower
           ? `${moverName} ${hanging.square} karesinde daha düşük değerli bir rakip taşın saldırısına açık kaldı.`
-          : `${moverName} ${hanging.square} karesinde tamamen korumasız kaldı.`
+          : `${moverName} ${hanging.square} karesinde korumasız kaldı.`
       )
     } else {
       problemParts.push(
@@ -383,12 +437,12 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
       )
     }
   } else {
-    const punish = describeOpponentPunishment(evalAfter, fenAfter)
+    const punish = describeOpponentPunishment(evalAfter, fenAfter, move)
     if (punish) {
       problemParts.push(punish)
     } else {
       problemParts.push(
-        `${moverNom.charAt(0).toUpperCase() + moverNom.slice(1)} ile yapılan bu hamle konumunuzdaki dengeyi ve taş koordinasyonunu zayıflattı.`
+        `Bu tercih taş koordinasyonunu ve konumdaki dengeyi zayıflattı.`
       )
     }
   }
