@@ -22,7 +22,6 @@ export function ClassificationBadge({
   classification,
   size = 'md',
   className = '',
-  animated = false,
 }: ClassificationBadgeProps) {
   const meta = CLASSIFICATION_META[classification]
   const dim = SIZE_CLASSES[size]
@@ -32,11 +31,6 @@ export function ClassificationBadge({
       case 'brilliant':
         return (
           <g>
-            <path
-              d="M16 2.5L17.6 6.2L21.5 6.8L18.5 9.4L19.4 13.3L16 11.2L12.6 13.3L13.5 9.4L10.5 6.8L14.4 6.2Z"
-              fill="#d4fffe"
-              opacity="0.3"
-            />
             <path
               d="M11.6 8.2h3.2l-.7 10.4h-1.8l-.7-10.4zm5.6 0h3.2l-.7 10.4h-1.8l-.7-10.4z"
               fill="#ffffff"
@@ -136,14 +130,9 @@ export function ClassificationBadge({
   return (
     <span
       title={`${meta.label} (${meta.symbol})`}
-      className={`relative inline-flex items-center justify-center rounded-full shrink-0 select-none ${dim} ${
-        animated && classification === 'brilliant' ? 'animate-pulse' : ''
-      } ${className}`}
+      className={`relative inline-flex items-center justify-center rounded-full shrink-0 select-none ${dim} ${className}`}
       style={{
-        filter:
-          classification === 'brilliant'
-            ? 'drop-shadow(0 0 6px rgba(27, 172, 166, 0.55)) drop-shadow(0 2px 3px rgba(0,0,0,0.28))'
-            : 'drop-shadow(0 1px 2px rgba(0,0,0,0.3))',
+        filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.3))',
       }}
     >
       <svg viewBox="0 0 32 32" className="w-full h-full">
