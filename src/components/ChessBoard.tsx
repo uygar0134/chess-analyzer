@@ -57,6 +57,7 @@ interface DragState {
   currX: number
   currY: number
   hasMoved: boolean
+  wasAlreadySelected: boolean
   squareSize: number
 }
 
@@ -213,7 +214,7 @@ export function ChessBoard({
     }
 
     const onPointerUp = (e: PointerEvent) => {
-      const { drag: curr, orientation: orient, selectedSq: prevSel } = latestRef.current
+      const { drag: curr, orientation: orient } = latestRef.current
       if (!curr) return
 
       const rect = boardRef.current?.getBoundingClientRect()
@@ -231,8 +232,8 @@ export function ChessBoard({
         return
       }
 
-      // Quick tap/click without dragging: toggle selection
-      if (prevSel === curr.from) {
+      // Quick tap/click without dragging: toggle selection only if it was already selected before pointerdown
+      if (curr.wasAlreadySelected) {
         setSelectedSq(null)
       } else {
         setSelectedSq(curr.from)
@@ -278,6 +279,7 @@ export function ChessBoard({
         currX: e.clientX,
         currY: e.clientY,
         hasMoved: false,
+        wasAlreadySelected: selectedSq === sq,
         squareSize,
       })
       setSelectedSq(sq)
