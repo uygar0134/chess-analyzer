@@ -8,7 +8,13 @@ interface EvalBarProps {
 
 export function EvalBar({ score, orientation }: EvalBarProps) {
   const whitePercent = scoreToBarPercent(score)
-  const label = formatScore(score)
+  const fullLabel = formatScore(score)
+  const compactLabel =
+    score.type === 'mate'
+      ? fullLabel.replace('+', '')
+      : Math.abs(score.value / 100) >= 10
+        ? String(Math.round(Math.abs(score.value / 100)))
+        : Math.abs(score.value / 100).toFixed(1)
   const whiteWinning =
     score.type === 'mate' ? score.value > 0 : score.value >= 0
 
@@ -20,7 +26,7 @@ export function EvalBar({ score, orientation }: EvalBarProps) {
       style={{
         backgroundColor: orientation === 'w' ? '#403d39' : '#ffffff',
       }}
-      title={`Konum Değerlendirmesi: ${label}`}
+      title={`Konum Değerlendirmesi: ${fullLabel}`}
     >
       {/* Bottom fill */}
       <div
@@ -33,7 +39,7 @@ export function EvalBar({ score, orientation }: EvalBarProps) {
 
       {/* Score text pinned to the winning side */}
       <span
-        className={`absolute left-0 right-0 z-10 text-center text-[9px] sm:text-[10px] font-extrabold font-mono-chess leading-none px-0.5 ${
+        className={`absolute left-0 right-0 z-10 text-center text-[8px] sm:text-[9px] font-extrabold font-mono-chess leading-none px-0.5 ${
           whiteWinning
             ? orientation === 'w'
               ? 'bottom-1.5 text-[#312e2b]'
@@ -43,7 +49,7 @@ export function EvalBar({ score, orientation }: EvalBarProps) {
               : 'bottom-1.5 text-[#f0efe9]'
         }`}
       >
-        {label.replace('+', '')}
+        {compactLabel}
       </span>
     </div>
   )
