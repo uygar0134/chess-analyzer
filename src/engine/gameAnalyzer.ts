@@ -106,7 +106,7 @@ export async function analyzeFullGame(
 }> {
   await stockfishService.newGame()
 
-  const movetimeCap = depth <= 12 ? 900 : depth <= 15 ? 1600 : 2800
+  const movetimeCap = depth <= 12 ? 1000 : depth <= 15 ? 2600 : undefined
 
   const totalPlies = parsed.moves.length
   const analyzed: AnalyzedMove[] = []
@@ -204,7 +204,7 @@ export async function analyzeFullGame(
     }
 
     const openingMatch =
-      i < 20 ? detectOpeningBySanHistory(sanHistory) : null
+      i < 40 ? detectOpeningBySanHistory(sanHistory) : null
     if (openingMatch) {
       lastKnownOpening = `${openingMatch.eco} — ${openingMatch.name}`
     }

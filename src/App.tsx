@@ -621,7 +621,9 @@ export function App() {
     stockfishService.stopActive()
 
     try {
-      const sandboxDepth = Math.min(15, depth)
+      const sandboxDepth = depth
+      const sandboxCap =
+        sandboxDepth <= 12 ? 1000 : sandboxDepth <= 15 ? 2400 : undefined
       const evalBefore =
         cachedBeforeEval ??
         (await stockfishService.analyzePosition(
@@ -629,7 +631,7 @@ export function App() {
           sandboxDepth,
           2,
           undefined,
-          1200
+          sandboxCap
         ))
       if (sandboxReqRef.current !== reqId) return
 
@@ -638,7 +640,7 @@ export function App() {
         sandboxDepth,
         2,
         undefined,
-        1200
+        sandboxCap
       )
       if (sandboxReqRef.current !== reqId) return
 
@@ -647,10 +649,10 @@ export function App() {
         .map((s) => s.move?.san ?? s.pendingMove?.san ?? '')
       const inBookHere =
         baseSteps[0].fen === START_FEN &&
-        newStepIndex <= 16 &&
+        newStepIndex <= 40 &&
         isMoveInOpeningBook(sanHistory)
       const openingMatch =
-        baseSteps[0].fen === START_FEN && newStepIndex <= 20
+        baseSteps[0].fen === START_FEN && newStepIndex <= 40
           ? detectOpeningBySanHistory(sanHistory)
           : null
 

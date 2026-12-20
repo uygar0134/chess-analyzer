@@ -1,8 +1,17 @@
+import ecoDataRaw from './ecoOpenings.json'
+
 export interface OpeningEntry {
   moves: string
   eco: string
   name: string
 }
+
+interface EcoOpeningDataset {
+  entries: Record<string, string[]>
+  prefixes: string[]
+}
+
+const ecoData: EcoOpeningDataset = ecoDataRaw
 
 // Popüler ECO açılışları (en uzun eşleşme tercih edilir)
 export const OPENINGS_TR: OpeningEntry[] = [
@@ -113,17 +122,32 @@ export const OPENINGS_TR: OpeningEntry[] = [
   { moves: 'd4', eco: 'A40', name: 'Vezir Piyonu Açılışı' },
 ]
 
-export function detectOpeningBySanHistory(sanList: string[]): OpeningEntry | null {
-  const joined = sanList.join(' ')
-  let bestMatch: OpeningEntry | null = null
-  for (const entry of OPENINGS_TR) {
-    if (joined === entry.moves || joined.startsWith(entry.moves + ' ')) {
-      if (!bestMatch || entry.moves.length > bestMatch.moves.length) {
-        bestMatch = entry
-      }
-    }
+const ECO_ENTRY_MAP = new Map<string, OpeningEntry>()
+for (const [moves, pair] of Object.entries(ecoData.entries)) {
+  if (pair.length >= 2) {
+    ECO_ENTRY_MAP.set(moves, { moves, eco: pair[0], name: pair[1] })
   }
-  return bestMatch
+}
+// Yerelleştirilmiş temel Türkçe açılış adlarını koru
+for (const entry of OPENINGS_TR) {
+  ECO_ENTRY_MAP.set(entry.moves, entry)
+}
+
+const BOOK_PREFIX_SET = new Set<string>(ecoData.prefixes)
+for (const entry of OPENINGS_TR) {
+  const parts = entry.moves.split(' ')
+  for (let len = 1; len <= parts.length; len++) {
+    BOOK_PREFIX_SET.add(parts.slice(0, len).join(' '))
+  }
+}
+
+export function detectOpeningBySanHistory(sanList: string[]): OpeningEntry | null {
+  for (let len = sanList.length; len >= 1; len--) {
+    const candidate = sanList.slice(0, len).join(' ')
+    const match = ECO_ENTRY_MAP.get(candidate)
+    if (match) return match
+  }
+  return null
 }
 
 /**
@@ -134,12 +158,7 @@ export function detectOpeningBySanHistory(sanList: string[]): OpeningEntry | nul
 export function isMoveInOpeningBook(sanList: string[]): boolean {
   const joined = sanList.join(' ')
   if (!joined) return false
-  for (const entry of OPENINGS_TR) {
-    if (entry.moves === joined || entry.moves.startsWith(joined + ' ')) {
-      return true
-    }
-  }
-  return false
+  return BOOK_PREFIX_SET.has(joined) || ECO_ENTRY_MAP.has(joined)
 }
 
 export interface SamplePreset {
