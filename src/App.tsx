@@ -647,7 +647,10 @@ export function App() {
       const sanHistory = nextSteps
         .slice(1)
         .map((s) => s.move?.san ?? s.pendingMove?.san ?? '')
+      const prevStepMove = truncated[baseIdx]?.move
+      const prevWasBook = !prevStepMove || prevStepMove.classification === 'book'
       const inBookHere =
+        prevWasBook &&
         baseSteps[0].fen === START_FEN &&
         newStepIndex <= 40 &&
         isMoveInOpeningBook(sanHistory)
@@ -656,7 +659,6 @@ export function App() {
           ? detectOpeningBySanHistory(sanHistory)
           : null
 
-      const prevStepMove = truncated[baseIdx]?.move
       const isRecapture = Boolean(
         prevStepMove?.captured &&
           applied.captured &&

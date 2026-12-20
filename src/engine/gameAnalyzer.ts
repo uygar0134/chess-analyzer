@@ -229,6 +229,9 @@ export async function analyzeFullGame(
       prevClassification,
       isRecapture,
     })
+    if (clsResult.classification !== 'book') {
+      stillInBook = false
+    }
 
     const bestLineUci = evalBefore.lines[0]?.pv ?? (evalBefore.bestMoveUci ? [evalBefore.bestMoveUci] : [])
     const bestLineSan =
