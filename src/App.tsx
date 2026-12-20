@@ -121,7 +121,7 @@ function getCapturedSummary(fen: string) {
 export function App() {
   const [inputMode, setInputMode] = useState<InputMode>('pgn')
   const [rawInput, setRawInput] = useState<string>('')
-  const [depth, setDepth] = useState<number>(13)
+  const [depth, setDepth] = useState<number>(15)
   const [engineFlavor, setEngineFlavor] = useState<EngineFlavor>('full')
   const [engineDownload, setEngineDownload] = useState<{
     loading: boolean
@@ -621,16 +621,24 @@ export function App() {
     stockfishService.stopActive()
 
     try {
-      const sandboxDepth = 11
+      const sandboxDepth = Math.min(15, depth)
       const evalBefore =
         cachedBeforeEval ??
-        (await stockfishService.analyzePosition(prevFen, sandboxDepth, 2))
+        (await stockfishService.analyzePosition(
+          prevFen,
+          sandboxDepth,
+          2,
+          undefined,
+          1200
+        ))
       if (sandboxReqRef.current !== reqId) return
 
       const evalAfter = await stockfishService.analyzePosition(
         nextFen,
         sandboxDepth,
-        2
+        2,
+        undefined,
+        1200
       )
       if (sandboxReqRef.current !== reqId) return
 
@@ -917,8 +925,8 @@ export function App() {
               </h1>
               <p className="text-[10px] sm:text-[11px] text-neutral-400 truncate">
                 {engineFlavor === 'full'
-                  ? 'Stockfish 19 Tam NNUE • Türkçe Koç'
-                  : 'Stockfish 19 Hızlı (Lite) • Türkçe Koç'}
+                  ? 'Stockfish 19 Analiz'
+                  : 'Stockfish 19 Hızlı Analiz'}
               </p>
             </div>
           </div>
@@ -929,12 +937,12 @@ export function App() {
               onChange={(e) =>
                 handleEngineFlavorChange(e.target.value as EngineFlavor)
               }
-              aria-label="Motor Kalitesi"
-              title="Motor Sürümü"
+              aria-label="Motor Seçimi"
+              title="Motor"
               className="hidden sm:block bg-[#1e1d1a] border border-white/10 text-xs text-neutral-200 rounded-lg px-2 py-1.5 focus:outline-none focus:border-[#81b64c] cursor-pointer"
             >
-              <option value="full">SF 19 Tam NNUE (En Güçlü)</option>
-              <option value="lite">SF 19 Hızlı (1.8 MB)</option>
+              <option value="full">Stockfish 19</option>
+              <option value="lite">Stockfish 19 Hızlı</option>
             </select>
 
             <select
@@ -1165,7 +1173,7 @@ export function App() {
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-neutral-100 flex items-center gap-2">
                   <Download className="w-4 h-4 text-sky-400 animate-bounce" />
-                  Stockfish 19 Tam NNUE indiriliyor (%
+                  Motor ilk kez önbelleğe alınıyor (%
                   {Math.round(engineDownload.percent * 100)})
                 </span>
                 <button
@@ -1173,7 +1181,7 @@ export function App() {
                   onClick={() => handleEngineFlavorChange('lite')}
                   className="text-[11px] font-bold px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-neutral-200 cursor-pointer"
                 >
-                  Hızlı Lite&apos;a Geç
+                  Hızlı Moda Geç
                 </button>
               </div>
               <div className="w-full h-1.5 rounded-full bg-black/40 overflow-hidden">
@@ -1192,8 +1200,8 @@ export function App() {
                 <span className="font-semibold text-neutral-200 flex items-center gap-2">
                   <Cpu className="w-4 h-4 text-[#81b64c] animate-pulse" />
                   {engineFlavor === 'full'
-                    ? 'Stockfish 19 Tam Motor'
-                    : 'Stockfish 19 Lite'}{' '}
+                    ? 'Stockfish 19'
+                    : 'Stockfish 19 Hızlı'}{' '}
                   inceliyor ({progress.done} / {progress.total} yarı hamle)
                 </span>
                 <button
@@ -1334,8 +1342,8 @@ export function App() {
                     }
                     className="w-full bg-[#1e1d1a] border border-white/10 rounded-lg px-2 py-2 text-xs text-neutral-200 focus:outline-none focus:border-[#81b64c]"
                   >
-                    <option value="full">SF 19 Tam NNUE</option>
-                    <option value="lite">SF 19 Hızlı (Lite)</option>
+                    <option value="full">Stockfish 19</option>
+                    <option value="lite">Stockfish 19 Hızlı</option>
                   </select>
                 </div>
 
@@ -1362,9 +1370,9 @@ export function App() {
                     onChange={(e) => setDepth(Number(e.target.value))}
                     className="w-full bg-[#1e1d1a] border border-white/10 rounded-lg px-2 py-2 text-xs text-neutral-200 focus:outline-none focus:border-[#81b64c]"
                   >
-                    <option value={10}>Hızlı (10)</option>
-                    <option value={13}>Dengeli (13)</option>
-                    <option value={16}>Derin (16)</option>
+                    <option value={12}>Hızlı (12)</option>
+                    <option value={15}>Dengeli (15)</option>
+                    <option value={18}>Derin (18)</option>
                   </select>
                 </div>
               </div>

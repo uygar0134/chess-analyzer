@@ -104,8 +104,9 @@ export async function analyzeFullGame(
   whiteAccuracy: number
   blackAccuracy: number
 }> {
-  stockfishService.stopActive()
-  stockfishService.newGame()
+  await stockfishService.newGame()
+
+  const movetimeCap = depth <= 12 ? 900 : depth <= 15 ? 1600 : 2800
 
   const totalPlies = parsed.moves.length
   const analyzed: AnalyzedMove[] = []
@@ -120,7 +121,9 @@ export async function analyzeFullGame(
   let evalBefore: PositionAnalysis = await stockfishService.analyzePosition(
     board.fen(),
     depth,
-    2
+    2,
+    undefined,
+    movetimeCap
   )
   whiteCps.push(scoreToCpEquivalent(evalBefore.score))
 
@@ -147,10 +150,16 @@ export async function analyzeFullGame(
     const fenAfter = board.fen()
     sanHistory.push(applied.san)
 
-    let evalAfter = await stockfishService.analyzePosition(fenAfter, depth, 2)
+    let evalAfter = await stockfishService.analyzePosition(
+      fenAfter,
+      depth,
+      2,
+      undefined,
+      movetimeCap
+    )
     if (signal.aborted) throw new Error('ABORTED')
 
-    // 1-ply horizon sanity check: if a sharp check or capture looks like a sudden drop
+    // 1-ply horizon sanity check: if a move shows a sharp eval drop
     // (e.g. shallow pruning missing a quiet mate follow-up like 15. Bxd7+ -> 16. Qb8+!),
     // verify the opponent's best reply 1 ply deeper.
     const preWin = scoreToWinProbForColor(
@@ -158,11 +167,7 @@ export async function analyzeFullGame(
       applied.color
     )
     const postWin = scoreToWinProbForColor(evalAfter.score, applied.color)
-    if (
-      (applied.captured || board.inCheck()) &&
-      preWin - postWin >= 10 &&
-      evalAfter.bestMoveUci
-    ) {
+    if (preWin - postWin >= 8 && evalAfter.bestMoveUci) {
       const parsedReply = uciToMoveObj(evalAfter.bestMoveUci)
       if (parsedReply) {
         const replyBoard = new Chess(fenAfter)
@@ -170,8 +175,10 @@ export async function analyzeFullGame(
         if (replyMove) {
           const deeper = await stockfishService.analyzePosition(
             replyBoard.fen(),
-            Math.min(10, depth),
-            1
+            Math.min(12, depth),
+            1,
+            undefined,
+            380
           )
           if (signal.aborted) throw new Error('ABORTED')
           const deeperWin = scoreToWinProbForColor(deeper.score, applied.color)

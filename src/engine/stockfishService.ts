@@ -40,6 +40,7 @@ class StockfishService {
   private downloadListeners = new Set<DownloadListener>()
   private downloadPercent = 0
   private isDownloading = false
+  private readyResolve: (() => void) | null = null
 
   public getFlavor(): EngineFlavor {
     return this.flavor
@@ -86,9 +87,8 @@ class StockfishService {
     if (this.readyPromise) return this.readyPromise
 
     const activeFlavor = this.flavor
-    this.isDownloading = true
     this.downloadPercent = 0
-    this.emitDownload()
+    this.isDownloading = false
 
     this.readyPromise = new Promise<void>((resolve, reject) => {
       try {
@@ -114,6 +114,7 @@ class StockfishService {
             const p = Number(
               (ev.data as { __downloadProgress: number }).__downloadProgress
             )
+            this.isDownloading = p < 1
             this.downloadPercent = Math.max(0, Math.min(1, p))
             this.emitDownload()
             return
@@ -145,11 +146,7 @@ class StockfishService {
             this.isDownloading = false
             this.emitDownload()
             this.readyPromise = null
-            reject(
-              new Error(
-                err.message || 'Stockfish motoru yüklenemedi'
-              )
-            )
+            reject(new Error(err.message || 'Stockfish motoru yüklenemedi'))
           }
         })
 
@@ -174,6 +171,13 @@ class StockfishService {
       return
     }
     const line = typeof ev.data === 'string' ? ev.data : String(ev.data)
+    if (line.includes('readyok') && this.readyResolve) {
+      const done = this.readyResolve
+      this.readyResolve = null
+      done()
+      return
+    }
+
     const search = this.activeSearch
     if (!search) return
 
@@ -242,10 +246,16 @@ class StockfishService {
   }
 
   private buildAnalysis(fen: string, bestMoveUci: string): PositionAnalysis {
-    const lines = Array.from(this.linesMap.values()).sort(
+    const all = Array.from(this.linesMap.values()).sort(
       (a, b) => a.multipv - b.multipv
     )
-    const top = lines[0]
+    const top = all[0]
+    const topDepth = top?.depth ?? 0
+    // Drop stale secondary lines left behind from much shallower iterations
+    const lines = all.filter(
+      (x) => x.multipv === 1 || x.depth >= topDepth - 1
+    )
+
     const resolvedBestUci = bestMoveUci || top?.pv[0] || ''
     const bestMoveSan =
       top?.pvSan[0] ||
@@ -255,7 +265,7 @@ class StockfishService {
 
     return {
       fen,
-      depth: this.highestDepth || top?.depth || 0,
+      depth: this.highestDepth || topDepth,
       bestMoveUci: resolvedBestUci,
       bestMoveSan,
       lines,
@@ -273,9 +283,10 @@ class StockfishService {
 
   public analyzePosition(
     fen: string,
-    depth = 14,
+    depth = 15,
     multiPv = 2,
-    onProgress?: (partial: PositionAnalysis) => void
+    onProgress?: (partial: PositionAnalysis) => void,
+    movetimeMs?: number
   ): Promise<PositionAnalysis> {
     try {
       const chess = new Chess(fen)
@@ -322,6 +333,13 @@ class StockfishService {
       if (this.currentMultiPv !== multiPv) {
         this.currentMultiPv = multiPv
         this.worker.postMessage(`setoption name MultiPV value ${multiPv}`)
+        await new Promise<void>((res) => {
+          this.readyResolve = res
+          this.worker?.postMessage('isready')
+        })
+        if (requestId !== this.latestRequestedId) {
+          throw new Error('ABORTED')
+        }
       }
 
       this.linesMap.clear()
@@ -340,7 +358,10 @@ class StockfishService {
           reject,
         }
         this.worker?.postMessage(`position fen ${fen}`)
-        this.worker?.postMessage(`go depth ${depth}`)
+        const goCmd = movetimeMs
+          ? `go depth ${depth} movetime ${movetimeMs}`
+          : `go depth ${depth}`
+        this.worker?.postMessage(goCmd)
       })
     }
 
@@ -352,8 +373,23 @@ class StockfishService {
     return next
   }
 
-  public newGame(): void {
-    this.worker?.postMessage('ucinewgame')
+  public async newGame(): Promise<void> {
+    this.stopActive()
+    const runReset = async () => {
+      await this.ensureInit()
+      if (!this.worker) return
+      this.worker.postMessage('ucinewgame')
+      await new Promise<void>((res) => {
+        this.readyResolve = res
+        this.worker?.postMessage('isready')
+      })
+    }
+    const next = this.queue.then(runReset, runReset)
+    this.queue = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
   }
 }
 
