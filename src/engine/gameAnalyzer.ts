@@ -10,9 +10,11 @@ import type {
   PositionAnalysis,
 } from '../types/chess'
 import {
+  computeGameAccuracy,
   extractPgnMetadata,
   moveAccuracyFromWinLoss,
   sanitizePgnInput,
+  scoreToCpEquivalent,
   scoreToWinProbForColor,
   uciLineToSan,
   uciToMoveObj,
@@ -229,6 +231,16 @@ export async function analyzeFullGame(
     })
 
     const moveNumber = Math.floor(i / 2) + 1
+    const cpBeforeMover =
+      applied.color === 'w'
+        ? scoreToCpEquivalent(evalBefore.score)
+        : -scoreToCpEquivalent(evalBefore.score)
+    const cpAfterMover =
+      applied.color === 'w'
+        ? scoreToCpEquivalent(evalAfter.score)
+        : -scoreToCpEquivalent(evalAfter.score)
+    const cpLoss = Math.max(0, cpBeforeMover - cpAfterMover)
+
     const item: AnalyzedMove = {
       ply: i + 1,
       moveNumber,
@@ -249,7 +261,7 @@ export async function analyzeFullGame(
       winProbBefore: clsResult.winProbBefore,
       winProbAfter: clsResult.winProbAfter,
       winLoss: clsResult.winLoss,
-      accuracy: moveAccuracyFromWinLoss(clsResult.winLoss),
+      accuracy: moveAccuracyFromWinLoss(clsResult.winLoss, cpLoss),
       bestMoveUci: evalBefore.bestMoveUci,
       bestMoveSan: evalBefore.bestMoveSan,
       bestLineSan,
@@ -274,18 +286,12 @@ export async function analyzeFullGame(
 
   const whiteMoves = analyzed.filter((m) => m.color === 'w')
   const blackMoves = analyzed.filter((m) => m.color === 'b')
-  const avg = (arr: AnalyzedMove[]) =>
-    arr.length === 0
-      ? 100
-      : Math.round(
-          (arr.reduce((sum, m) => sum + m.accuracy, 0) / arr.length) * 10
-        ) / 10
 
   return {
     moves: analyzed,
     detectedOpening: lastKnownOpening,
-    whiteAccuracy: avg(whiteMoves),
-    blackAccuracy: avg(blackMoves),
+    whiteAccuracy: computeGameAccuracy(whiteMoves),
+    blackAccuracy: computeGameAccuracy(blackMoves),
   }
 }
 

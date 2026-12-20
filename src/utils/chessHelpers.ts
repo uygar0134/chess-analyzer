@@ -84,7 +84,7 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   great: {
     id: 'great',
-    label: 'Müthiş',
+    label: 'Çok iyi',
     symbol: '!',
     color: '#5c8bb0',
     bg: 'rgba(92, 139, 176, 0.18)',
@@ -147,7 +147,7 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
   miss: {
     id: 'miss',
-    label: 'Kaçırılan Fırsat',
+    label: 'Kaçırılan hamle',
     symbol: '✕',
     color: '#ff7769',
     bg: 'rgba(255, 119, 105, 0.16)',
@@ -194,10 +194,53 @@ export function scoreToWinProbForColor(score: EngineScore, color: Color): number
   return color === 'w' ? whiteProb : 100 - whiteProb
 }
 
-export function moveAccuracyFromWinLoss(winLoss: number): number {
-  if (winLoss <= 0) return 100
-  const raw = 103.1668 * Math.exp(-0.04354 * winLoss) - 3.1669
+export function moveAccuracyFromWinLoss(
+  winLoss: number,
+  cpLoss = 0
+): number {
+  const effectiveLoss = Math.max(winLoss, Math.min(18, Math.max(0, cpLoss) / 24))
+  if (effectiveLoss <= 0) return 100
+  const raw = 103.1668 * Math.exp(-0.052 * effectiveLoss) - 3.1669
   return Math.max(0, Math.min(100, raw))
+}
+
+/**
+ * Computes overall game accuracy using volatility weighting + harmonic mean blending
+ * (similar to Lichess / CAPS style scoring so mistakes & blunders are not masked).
+ */
+export function computeGameAccuracy(
+  moves: Array<{
+    accuracy: number
+    winProbBefore: number
+    classification: MoveClassification
+  }>
+): number {
+  if (moves.length === 0) return 100
+  const nonBook = moves.filter((m) => m.classification !== 'book')
+  const target = nonBook.length >= 4 ? nonBook : moves
+
+  const weights = target.map((_, idx) => {
+    const slice = target.slice(
+      Math.max(0, idx - 2),
+      Math.min(target.length, idx + 3)
+    )
+    const probs = slice.map((x) => x.winProbBefore)
+    const mean = probs.reduce((a, b) => a + b, 0) / probs.length
+    const std = Math.sqrt(
+      probs.reduce((s, p) => s + (p - mean) ** 2, 0) / probs.length
+    )
+    return Math.max(1, Math.min(10, std + 1.5))
+  })
+
+  const weightSum = weights.reduce((a, b) => a + b, 0)
+  const weightedMean =
+    target.reduce((sum, m, i) => sum + m.accuracy * weights[i], 0) / weightSum
+  const harmonicMean =
+    target.length /
+    target.reduce((sum, m) => sum + 1 / Math.max(14, m.accuracy), 0)
+
+  const blended = 0.65 * weightedMean + 0.35 * harmonicMean
+  return Math.round(Math.max(0, Math.min(100, blended)) * 10) / 10
 }
 
 export function formatScore(score: EngineScore): string {
