@@ -298,7 +298,7 @@ export function ChessBoard({
       ref={boardRef}
       className="relative aspect-square w-full select-none touch-none rounded-[4px] shadow-[0_12px_32px_rgba(0,0,0,0.5)]"
     >
-      <div className="grid grid-cols-8 grid-rows-8 w-full h-full rounded-[4px] overflow-hidden">
+      <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
         {displayRanks.map((rank, rVisIdx) =>
           displayFiles.map((file, cVisIdx) => {
             const sq = `${file}${rank}` as Square
@@ -319,6 +319,24 @@ export function ChessBoard({
             const showRankLabel = cVisIdx === 0
             const showFileLabel = rVisIdx === 7
             const hasBadge = moveBadge && moveBadge.square === sq
+            const cornerRadiusClass =
+              rVisIdx === 0 && cVisIdx === 0
+                ? 'rounded-tl-[4px]'
+                : rVisIdx === 0 && cVisIdx === 7
+                  ? 'rounded-tr-[4px]'
+                  : rVisIdx === 7 && cVisIdx === 0
+                    ? 'rounded-bl-[4px]'
+                    : rVisIdx === 7 && cVisIdx === 7
+                      ? 'rounded-br-[4px]'
+                      : ''
+            const badgePosClass =
+              rVisIdx === 0 && cVisIdx === 7
+                ? 'top-0.5 right-0.5'
+                : rVisIdx === 0
+                  ? 'top-0.5 -right-1.5'
+                  : cVisIdx === 7
+                    ? '-top-1.5 right-0.5'
+                    : '-top-1.5 -right-1.5'
 
             return (
               <div
@@ -328,7 +346,7 @@ export function ChessBoard({
                 style={{
                   backgroundColor: isLight ? colors.light : colors.dark,
                 }}
-                className={`relative flex items-center justify-center ${
+                className={`relative flex items-center justify-center ${cornerRadiusClass} ${
                   interactive ? 'cursor-pointer' : ''
                 }`}
               >
@@ -397,13 +415,14 @@ export function ChessBoard({
                   <div className="absolute inset-[6%] z-20 rounded-full border-[5px] border-black/24 pointer-events-none" />
                 )}
 
-                {/* Classification Badge positioned cleanly over top-right corner like Chess.com */}
+                {/* Classification Badge — never clipped on top/right edge squares */}
                 {hasBadge && moveBadge && (
-                  <div className="absolute -top-1.5 -right-1.5 z-30 pointer-events-none flex items-center justify-center">
+                  <div
+                    className={`absolute ${badgePosClass} z-30 pointer-events-none flex items-center justify-center`}
+                  >
                     <ClassificationBadge
                       classification={moveBadge.classification}
                       size="sm"
-                      animated
                     />
                   </div>
                 )}
