@@ -14,6 +14,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Square as StopIcon,
   Volume2,
   VolumeX,
@@ -21,6 +22,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChessBoard, type BoardArrow, type BoardTheme } from './components/ChessBoard'
 import { ChessPiece } from './components/ChessPiece'
+import { ClassifierRulesModal } from './components/ClassifierRulesModal'
 import { CoachPanel } from './components/CoachPanel'
 import { EvalBar } from './components/EvalBar'
 import { EvalChart } from './components/EvalChart'
@@ -32,11 +34,19 @@ import {
   SAMPLE_PRESETS,
 } from './data/openings'
 import { classifyMove } from './engine/classifier'
+import {
+  type ClassificationRules,
+  computeCustomMoveAccuracy,
+  getProfileLabel,
+  loadClassificationRules,
+  saveClassificationRules,
+} from './engine/classifierConfig'
 import { generateTurkishCoach } from './engine/coach'
 import {
   analyzeFullGame,
   detectInputType,
   parsePgnGame,
+  reclassifyAnalyzedGame,
   validateFenString,
 } from './engine/gameAnalyzer'
 import { type EngineFlavor, stockfishService } from './engine/stockfishService'
@@ -49,8 +59,6 @@ import type {
   SandboxStep,
 } from './types/chess'
 import {
-  moveAccuracyCp,
-  scoreToCpEquivalent,
   uciLineToSan,
   uciToMoveObj,
 } from './utils/chessHelpers'
@@ -144,7 +152,13 @@ export function App() {
   const [currentPly, setCurrentPly] = useState<number>(0)
   const [whiteAccuracy, setWhiteAccuracy] = useState<number>(0)
   const [blackAccuracy, setBlackAccuracy] = useState<number>(0)
+  const [whiteRating, setWhiteRating] = useState<number>(1200)
+  const [blackRating, setBlackRating] = useState<number>(1200)
   const [detectedOpening, setDetectedOpening] = useState<string | undefined>()
+  const [rules, setRules] = useState<ClassificationRules>(() =>
+    loadClassificationRules()
+  )
+  const [rulesModalOpen, setRulesModalOpen] = useState<boolean>(false)
 
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false)
   const [progress, setProgress] = useState<{ done: number; total: number }>({
@@ -152,6 +166,22 @@ export function App() {
     total: 0,
   })
   const abortRef = useRef<{ aborted: boolean }>({ aborted: false })
+
+  const handleChangeRules = useCallback(
+    (next: ClassificationRules) => {
+      setRules(next)
+      saveClassificationRules(next)
+      if (!isAnalyzing && analyzedMoves.length > 0) {
+        const res = reclassifyAnalyzedGame(analyzedMoves, initialFen, next)
+        setAnalyzedMoves(res.moves)
+        setWhiteAccuracy(res.whiteAccuracy)
+        setBlackAccuracy(res.blackAccuracy)
+        setWhiteRating(res.whiteRating)
+        setBlackRating(res.blackRating)
+      }
+    },
+    [isAnalyzing, analyzedMoves, initialFen]
+  )
 
   const [fenTarget, setFenTarget] = useState<string>(START_FEN)
   const [fenAnalysis, setFenAnalysis] = useState<PositionAnalysis | null>(null)
@@ -499,6 +529,8 @@ export function App() {
       setCurrentPly(0)
       setWhiteAccuracy(0)
       setBlackAccuracy(0)
+      setWhiteRating(1200)
+      setBlackRating(1200)
       setDetectedOpening(parsed.metadata.opening)
       setProgress({ done: 0, total: parsed.moves.length })
       setActiveTab('review')
@@ -523,13 +555,16 @@ export function App() {
             }
           },
         },
-        controller
+        controller,
+        rules
       )
 
       if (!controller.aborted) {
         setAnalyzedMoves(result.moves)
         setWhiteAccuracy(result.whiteAccuracy)
         setBlackAccuracy(result.blackAccuracy)
+        setWhiteRating(result.whiteRating)
+        setBlackRating(result.blackRating)
         if (result.detectedOpening) setDetectedOpening(result.detectedOpening)
         setIsAnalyzing(false)
       }
@@ -674,6 +709,7 @@ export function App() {
         isOpeningBook: inBookHere,
         prevClassification,
         isRecapture,
+        rules,
       })
 
       const bestLineUci =
@@ -692,15 +728,6 @@ export function App() {
         openingName: openingMatch?.name,
         bestLineSan,
       })
-
-      const cpBeforeMover =
-        applied.color === 'w'
-          ? scoreToCpEquivalent(evalBefore.score)
-          : -scoreToCpEquivalent(evalBefore.score)
-      const cpAfterMover =
-        applied.color === 'w'
-          ? scoreToCpEquivalent(evalAfter.score)
-          : -scoreToCpEquivalent(evalAfter.score)
 
       const analyzedSandboxMove: AnalyzedMove = {
         ply: newStepIndex,
@@ -722,7 +749,7 @@ export function App() {
         winProbBefore: clsResult.winProbBefore,
         winProbAfter: clsResult.winProbAfter,
         winLoss: clsResult.winLoss,
-        accuracy: moveAccuracyCp(cpBeforeMover, cpAfterMover),
+        accuracy: computeCustomMoveAccuracy(clsResult.winLoss),
         bestMoveUci: evalBefore.bestMoveUci,
         bestMoveSan: evalBefore.bestMoveSan,
         bestLineSan,
@@ -734,6 +761,7 @@ export function App() {
         headline: coach.headline,
         explanation: coach.explanation,
         bestMoveReason: coach.bestMoveReason,
+        classificationReason: clsResult.classificationReason,
         tacticalTags: coach.tacticalTags,
       }
 
@@ -980,6 +1008,18 @@ export function App() {
               className="p-2 rounded-lg bg-[#1e1d1a] hover:bg-[#3a3733] border border-white/10 text-neutral-300 transition-colors cursor-pointer"
             >
               <ArrowLeftRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRulesModalOpen(true)}
+              title="Sınıflandırma Kurallarımız"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1e1d1a] hover:bg-[#3a3733] border border-white/10 text-neutral-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#81b64c]" />
+              <span className="hidden md:inline">
+                {getProfileLabel(rules.profileId)}
+              </span>
             </button>
 
             <button
@@ -1261,6 +1301,18 @@ export function App() {
             </button>
             <button
               type="button"
+              onClick={() => setRulesModalOpen(true)}
+              title="Sınıflandırma Kurallarımız"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1e1d1a] hover:bg-[#3a3733] border border-white/10 text-neutral-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#81b64c]" />
+              <span className="hidden md:inline">
+                {getProfileLabel(rules.profileId)}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('import')}
               className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 activeTab === 'import'
@@ -1315,7 +1367,11 @@ export function App() {
               metadata={metadata}
               whiteAccuracy={whiteAccuracy}
               blackAccuracy={blackAccuracy}
+              whiteRating={whiteRating}
+              blackRating={blackRating}
+              profileId={rules.profileId}
               detectedOpening={detectedOpening}
+              onOpenRulesModal={() => setRulesModalOpen(true)}
             />
           )}
 
@@ -1458,6 +1514,13 @@ export function App() {
           )}
         </div>
       </main>
+
+      <ClassifierRulesModal
+        open={rulesModalOpen}
+        rules={rules}
+        onChangeRules={handleChangeRules}
+        onClose={() => setRulesModalOpen(false)}
+      />
     </div>
   )
 }

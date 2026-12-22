@@ -65,6 +65,7 @@ export interface AnalyzedMove {
   headline: string
   explanation: string
   bestMoveReason?: string
+  classificationReason?: string
   tacticalTags: string[]
 }
 

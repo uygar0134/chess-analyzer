@@ -1,4 +1,8 @@
-import { Award, BookOpen } from 'lucide-react'
+import { Award, BookOpen, SlidersHorizontal } from 'lucide-react'
+import {
+  type ClassificationProfileId,
+  getProfileLabel,
+} from '../engine/classifierConfig'
 import { countClassifications } from '../engine/gameAnalyzer'
 import type { AnalyzedMove, GameMetadata } from '../types/chess'
 import {
@@ -12,7 +16,11 @@ interface SummaryTabProps {
   metadata: GameMetadata
   whiteAccuracy: number
   blackAccuracy: number
+  whiteRating: number
+  blackRating: number
+  profileId: ClassificationProfileId
   detectedOpening?: string
+  onOpenRulesModal?: () => void
 }
 
 export function SummaryTab({
@@ -20,7 +28,11 @@ export function SummaryTab({
   metadata,
   whiteAccuracy,
   blackAccuracy,
+  whiteRating,
+  blackRating,
+  profileId,
   detectedOpening,
+  onOpenRulesModal,
 }: SummaryTabProps) {
   const whiteCounts = countClassifications(moves, 'w')
   const blackCounts = countClassifications(moves, 'b')
@@ -103,6 +115,42 @@ export function SummaryTab({
             )
           })}
         </div>
+      </div>
+
+      {/* Estimated Game Performance Rating (Oyun Puanı) */}
+      <div className="rounded-xl bg-[#262522] border border-white/10 p-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-bold text-neutral-200">Oyun Puanı</div>
+          <div className="text-[10px] text-neutral-500">
+            Objektif performans puanı
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="px-3 py-1 rounded-lg bg-[#ecebe7] text-[#1b1a18] font-extrabold text-sm font-mono-chess">
+            {whiteRating}
+          </div>
+          <div className="px-3 py-1 rounded-lg bg-[#181715] border border-white/15 text-[#ecebe7] font-extrabold text-sm font-mono-chess">
+            {blackRating}
+          </div>
+        </div>
+      </div>
+
+      {/* Active Classification Rule Profile */}
+      <div className="rounded-xl bg-[#262522] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+        <span className="text-neutral-400">
+          Kural Profili:{' '}
+          <strong className="text-neutral-100">{getProfileLabel(profileId)}</strong>
+        </span>
+        {onOpenRulesModal && (
+          <button
+            type="button"
+            onClick={onOpenRulesModal}
+            className="flex items-center gap-1 text-[11px] font-bold text-[#9fd468] hover:text-[#b4e77f] cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Kuralları Özelleştir
+          </button>
+        )}
       </div>
     </div>
   )

@@ -10,16 +10,19 @@ import type {
   PositionAnalysis,
 } from '../types/chess'
 import {
-  computeWazirGameAccuracy,
-  extractPgnMetadata,
-  moveAccuracyCp,
   sanitizePgnInput,
-  scoreToCpEquivalent,
   scoreToWinProbForColor,
   uciLineToSan,
   uciToMoveObj,
 } from '../utils/chessHelpers'
 import { classifyMove } from './classifier'
+import {
+  type ClassificationRules,
+  computeCustomGameAccuracy,
+  computeCustomMoveAccuracy,
+  computeGamePerformanceRating,
+  DEFAULT_CLASSIFICATION_RULES,
+} from './classifierConfig'
 import { generateTurkishCoach } from './coach'
 import { stockfishService } from './stockfishService'
 
@@ -55,8 +58,24 @@ export function parsePgnGame(rawPgn: string): ParsedPgnResult {
     headerMap['FEN'] ||
     'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
 
-  const metadata = extractPgnMetadata(cleaned)
-  return { initialFen, moves: verboseMoves, metadata }
+  return { initialFen, moves: verboseMoves, metadata: extractMetadataFromPgn(cleaned) }
+}
+
+function extractMetadataFromPgn(pgn: string): GameMetadata {
+  const getTag = (name: string) => {
+    const match = pgn.match(new RegExp(`\\[${name}\\s+"([^"]*)"\\]`))
+    return match?.[1] || undefined
+  }
+  return {
+    white: getTag('White') || 'Beyaz',
+    black: getTag('Black') || 'Siyah',
+    whiteElo: getTag('WhiteElo'),
+    blackElo: getTag('BlackElo'),
+    event: getTag('Event'),
+    date: getTag('Date'),
+    result: getTag('Result'),
+    opening: getTag('Opening') || getTag('ECO'),
+  }
 }
 
 export function validateFenString(rawFen: string): string {
@@ -93,16 +112,122 @@ export interface AnalyzeGameCallbacks {
   onMoveAnalyzed: (move: AnalyzedMove, allSoFar: AnalyzedMove[]) => void
 }
 
+const STANDARD_START_FEN =
+  'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+
+interface BuildAnalyzedItemInput {
+  plyIndex: number
+  move: Move
+  fenBefore: string
+  fenAfter: string
+  evalBefore: PositionAnalysis
+  evalAfter: PositionAnalysis
+  isOpeningBook: boolean
+  openingMatch: { eco: string; name: string } | null
+  prevMove?: { captured?: string; to: string }
+  prevClassification?: AnalyzedMove['classification']
+  rules: ClassificationRules
+}
+
+function buildAnalyzedMoveItem(input: BuildAnalyzedItemInput): AnalyzedMove {
+  const {
+    plyIndex,
+    move,
+    fenBefore,
+    fenAfter,
+    evalBefore,
+    evalAfter,
+    isOpeningBook,
+    openingMatch,
+    prevMove,
+    prevClassification,
+    rules,
+  } = input
+
+  const isRecapture = Boolean(
+    prevMove?.captured && move.captured && prevMove.to === move.to
+  )
+  const clsResult = classifyMove({
+    move,
+    fenBefore,
+    fenAfter,
+    evalBefore,
+    evalAfter,
+    isOpeningBook,
+    prevClassification,
+    isRecapture,
+    rules,
+  })
+
+  const bestLineUci =
+    evalBefore.lines[0]?.pv ??
+    (evalBefore.bestMoveUci ? [evalBefore.bestMoveUci] : [])
+  const bestLineSan =
+    evalBefore.lines[0]?.pvSan ?? uciLineToSan(fenBefore, bestLineUci, 6)
+
+  const coach = generateTurkishCoach({
+    move,
+    fenBefore,
+    fenAfter,
+    classification: clsResult.classification,
+    evalBefore,
+    evalAfter,
+    openingName: openingMatch?.name,
+    bestLineSan,
+  })
+
+  const moveAcc = computeCustomMoveAccuracy(clsResult.winLoss)
+
+  return {
+    ply: plyIndex + 1,
+    moveNumber: Math.floor(plyIndex / 2) + 1,
+    color: move.color,
+    san: move.san,
+    uci: `${move.from}${move.to}${move.promotion ?? ''}`,
+    from: move.from,
+    to: move.to,
+    piece: move.piece,
+    captured: move.captured,
+    promotion: move.promotion,
+    flags: move.flags,
+    fenBefore,
+    fenAfter,
+    classification: clsResult.classification,
+    evalBefore: evalBefore.score,
+    evalAfter: evalAfter.score,
+    winProbBefore: clsResult.winProbBefore,
+    winProbAfter: clsResult.winProbAfter,
+    winLoss: clsResult.winLoss,
+    accuracy: moveAcc,
+    bestMoveUci: evalBefore.bestMoveUci,
+    bestMoveSan: evalBefore.bestMoveSan,
+    bestLineSan,
+    bestLineUci,
+    topLines: evalBefore.lines,
+    openingName: openingMatch
+      ? `${openingMatch.eco} — ${openingMatch.name}`
+      : undefined,
+    headline: coach.headline,
+    explanation: coach.explanation,
+    bestMoveReason: coach.bestMoveReason,
+    classificationReason: clsResult.classificationReason,
+    tacticalTags: coach.tacticalTags,
+  }
+}
+
 export async function analyzeFullGame(
   parsed: ParsedPgnResult,
   depth: number,
   callbacks: AnalyzeGameCallbacks,
-  signal: { aborted: boolean }
+  signal: { aborted: boolean },
+  rules: ClassificationRules = DEFAULT_CLASSIFICATION_RULES
 ): Promise<{
   moves: AnalyzedMove[]
   detectedOpening?: string
   whiteAccuracy: number
   blackAccuracy: number
+  whiteRating: number
+  blackRating: number
 }> {
   await stockfishService.newGame()
 
@@ -111,15 +236,10 @@ export async function analyzeFullGame(
   const totalPlies = parsed.moves.length
   const analyzed: AnalyzedMove[] = []
   const sanHistory: string[] = []
-  const whiteCps: number[] = []
-  const moveAccs: number[] = []
   let lastKnownOpening: string | undefined
-  let stillInBook =
-    parsed.initialFen ===
-    'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+  let stillInBook = parsed.initialFen === STANDARD_START_FEN
 
   const board = new Chess(parsed.initialFen)
-  const firstMover = board.turn()
   let evalBefore: PositionAnalysis = await stockfishService.analyzePosition(
     board.fen(),
     depth,
@@ -127,7 +247,6 @@ export async function analyzeFullGame(
     undefined,
     movetimeCap
   )
-  whiteCps.push(scoreToCpEquivalent(evalBefore.score))
 
   if (signal.aborted) {
     throw new Error('ABORTED')
@@ -207,96 +326,29 @@ export async function analyzeFullGame(
 
     const openingMatch =
       i < 40 ? detectOpeningBySanHistory(sanHistory, fenAfter) : null
-    if (openingMatch) {
+    const inBookHere = stillInBook && isMoveInOpeningBook(sanHistory, fenAfter)
+    if (openingMatch && inBookHere) {
       lastKnownOpening = `${openingMatch.eco} — ${openingMatch.name}`
     }
-
-    const inBookHere = stillInBook && isMoveInOpeningBook(sanHistory, fenAfter)
     if (!inBookHere) {
       stillInBook = false
     }
 
-    const prevMove = parsed.moves[i - 1]
-    const isRecapture = Boolean(
-      prevMove?.captured && applied.captured && prevMove.to === applied.to
-    )
-    const prevClassification = analyzed[i - 1]?.classification
-    const clsResult = classifyMove({
+    const item = buildAnalyzedMoveItem({
+      plyIndex: i,
       move: applied,
       fenBefore,
       fenAfter,
       evalBefore,
       evalAfter,
       isOpeningBook: inBookHere,
-      prevClassification,
-      isRecapture,
+      openingMatch,
+      prevMove: parsed.moves[i - 1],
+      prevClassification: analyzed[i - 1]?.classification,
+      rules,
     })
-    if (clsResult.classification !== 'book') {
+    if (item.classification !== 'book') {
       stillInBook = false
-    }
-
-    const bestLineUci = evalBefore.lines[0]?.pv ?? (evalBefore.bestMoveUci ? [evalBefore.bestMoveUci] : [])
-    const bestLineSan =
-      evalBefore.lines[0]?.pvSan ??
-      uciLineToSan(fenBefore, bestLineUci, 6)
-
-    const coach = generateTurkishCoach({
-      move: applied,
-      fenBefore,
-      fenAfter,
-      classification: clsResult.classification,
-      evalBefore,
-      evalAfter,
-      openingName: openingMatch?.name,
-      bestLineSan,
-    })
-
-    const moveNumber = Math.floor(i / 2) + 1
-    const cpBeforeMover =
-      applied.color === 'w'
-        ? scoreToCpEquivalent(evalBefore.score)
-        : -scoreToCpEquivalent(evalBefore.score)
-    const cpAfterMover =
-      applied.color === 'w'
-        ? scoreToCpEquivalent(evalAfter.score)
-        : -scoreToCpEquivalent(evalAfter.score)
-    const moveAcc = moveAccuracyCp(cpBeforeMover, cpAfterMover)
-    whiteCps.push(scoreToCpEquivalent(evalAfter.score))
-    moveAccs.push(moveAcc)
-
-    const item: AnalyzedMove = {
-      ply: i + 1,
-      moveNumber,
-      color: applied.color,
-      san: applied.san,
-      uci: `${applied.from}${applied.to}${applied.promotion ?? ''}`,
-      from: applied.from,
-      to: applied.to,
-      piece: applied.piece,
-      captured: applied.captured,
-      promotion: applied.promotion,
-      flags: applied.flags,
-      fenBefore,
-      fenAfter,
-      classification: clsResult.classification,
-      evalBefore: evalBefore.score,
-      evalAfter: evalAfter.score,
-      winProbBefore: clsResult.winProbBefore,
-      winProbAfter: clsResult.winProbAfter,
-      winLoss: clsResult.winLoss,
-      accuracy: moveAcc,
-      bestMoveUci: evalBefore.bestMoveUci,
-      bestMoveSan: evalBefore.bestMoveSan,
-      bestLineSan,
-      bestLineUci,
-      topLines: evalBefore.lines,
-      openingName: openingMatch
-        ? `${openingMatch.eco} — ${openingMatch.name}`
-        : undefined,
-      headline: coach.headline,
-      explanation: coach.explanation,
-      bestMoveReason: coach.bestMoveReason,
-      tacticalTags: coach.tacticalTags,
     }
 
     analyzed.push(item)
@@ -307,17 +359,105 @@ export async function analyzeFullGame(
     evalBefore = evalAfter
   }
 
-  const { white, black } = computeWazirGameAccuracy(
-    whiteCps,
-    moveAccs,
-    firstMover
-  )
+  const { white, black } = computeCustomGameAccuracy(analyzed)
+  const whiteRating = computeGamePerformanceRating(analyzed, white, 'w')
+  const blackRating = computeGamePerformanceRating(analyzed, black, 'b')
 
   return {
     moves: analyzed,
     detectedOpening: lastKnownOpening,
     whiteAccuracy: white,
     blackAccuracy: black,
+    whiteRating,
+    blackRating,
+  }
+}
+
+/**
+ * Re-classifies an already-analyzed game with updated ClassificationRules
+ * instantaneously without re-running Stockfish.
+ */
+export function reclassifyAnalyzedGame(
+  moves: AnalyzedMove[],
+  initialFen: string,
+  rules: ClassificationRules
+): {
+  moves: AnalyzedMove[]
+  whiteAccuracy: number
+  blackAccuracy: number
+  whiteRating: number
+  blackRating: number
+} {
+  const sanHistory: string[] = []
+  let stillInBook = initialFen === STANDARD_START_FEN
+  const updated: AnalyzedMove[] = []
+
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[i]
+    sanHistory.push(m.san)
+
+    const b = new Chess(m.fenBefore)
+    const applied = b.move({
+      from: m.from,
+      to: m.to,
+      promotion: m.promotion,
+    })
+    if (!applied) {
+      updated.push(m)
+      continue
+    }
+
+    const openingMatch =
+      i < 40 ? detectOpeningBySanHistory(sanHistory, m.fenAfter) : null
+    const inBookHere =
+      stillInBook && isMoveInOpeningBook(sanHistory, m.fenAfter)
+    if (!inBookHere) {
+      stillInBook = false
+    }
+
+    const evalBefore: PositionAnalysis = {
+      fen: m.fenBefore,
+      depth: m.topLines[0]?.depth ?? 15,
+      bestMoveUci: m.bestMoveUci,
+      bestMoveSan: m.bestMoveSan,
+      lines: m.topLines,
+      score: m.evalBefore,
+    }
+    const evalAfter: PositionAnalysis = {
+      fen: m.fenAfter,
+      depth: m.topLines[0]?.depth ?? 15,
+      bestMoveUci: '',
+      bestMoveSan: '',
+      lines: [],
+      score: m.evalAfter,
+    }
+
+    const item = buildAnalyzedMoveItem({
+      plyIndex: i,
+      move: applied,
+      fenBefore: m.fenBefore,
+      fenAfter: m.fenAfter,
+      evalBefore,
+      evalAfter,
+      isOpeningBook: inBookHere,
+      openingMatch,
+      prevMove: moves[i - 1],
+      prevClassification: updated[i - 1]?.classification,
+      rules,
+    })
+    if (item.classification !== 'book') {
+      stillInBook = false
+    }
+    updated.push(item)
+  }
+
+  const { white, black } = computeCustomGameAccuracy(updated)
+  return {
+    moves: updated,
+    whiteAccuracy: white,
+    blackAccuracy: black,
+    whiteRating: computeGamePerformanceRating(updated, white, 'w'),
+    blackRating: computeGamePerformanceRating(updated, black, 'b'),
   }
 }
 

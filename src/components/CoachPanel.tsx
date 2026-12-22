@@ -106,6 +106,16 @@ function MoveReviewCard({
           </div>
         )}
 
+        {/* Transparent Classification Reason & Move Accuracy */}
+        {move.classificationReason && (
+          <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-black/25 border border-white/8 text-neutral-300 flex items-center justify-between gap-2 flex-wrap">
+            <span>{move.classificationReason}</span>
+            <span className="font-mono-chess font-bold text-neutral-200 shrink-0">
+              Hamle Doğruluğu: %{move.accuracy.toFixed(1)}
+            </span>
+          </div>
+        )}
+
         {/* Tactical Tags */}
         {move.tacticalTags.length > 0 && (
           <div className="flex flex-wrap gap-1.5">

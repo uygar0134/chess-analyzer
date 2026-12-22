@@ -8,6 +8,10 @@ import {
   PIECE_VALUES,
   scoreToWinProbForColor,
 } from '../utils/chessHelpers'
+import {
+  type ClassificationRules,
+  DEFAULT_CLASSIFICATION_RULES,
+} from './classifierConfig'
 
 export interface ClassifyParams {
   move: Move
@@ -18,6 +22,7 @@ export interface ClassifyParams {
   isOpeningBook: boolean
   prevClassification?: MoveClassification
   isRecapture?: boolean
+  rules?: ClassificationRules
 }
 
 /**
@@ -87,6 +92,7 @@ export function classifyMove(params: ClassifyParams): {
   winProbBefore: number
   winProbAfter: number
   winLoss: number
+  classificationReason: string
 } {
   const {
     move,
@@ -96,6 +102,7 @@ export function classifyMove(params: ClassifyParams): {
     isOpeningBook,
     prevClassification,
     isRecapture = false,
+    rules = DEFAULT_CLASSIFICATION_RULES,
   } = params
 
   const color = move.color
@@ -110,6 +117,12 @@ export function classifyMove(params: ClassifyParams): {
   const winProbAfter = scoreToWinProbForColor(scoreAfter, color)
   const winLoss = Math.max(0, winProbBefore - winProbAfter)
 
+  const line1 = evalBefore.lines[0]
+  const line2 = evalBefore.lines[1]
+  const wp1 = line1 ? scoreToWinProbForColor(line1.score, color) : winProbBefore
+  const wp2 = line2 ? scoreToWinProbForColor(line2.score, color) : winProbBefore
+  const secondGap = line1 && line2 ? Math.max(0, wp1 - wp2) : 0
+
   const afterBoard = new Chess(fenAfter)
   if (afterBoard.isCheckmate()) {
     const isSac = detectGenuineSacrifice(move, fenAfter, winProbBefore, 100)
@@ -118,28 +131,30 @@ export function classifyMove(params: ClassifyParams): {
       winProbBefore,
       winProbAfter: 100,
       winLoss: 0,
+      classificationReason: isSac
+        ? 'Taş fedasıyla şah mat edildi'
+        : 'Şah mat hamlesi',
     }
   }
 
-  // Opening book (Kitap): covers classical lines and sound/sharp gambits
-  // (Philidor, King's Gambit 2.f4, Fried Liver, Stafford, Traxler 4...Bc5 ~13.0%)
-  // while still rejecting outright blunders/traps (Halloween 16.5%, Fool's Mate 44%).
-  if (isOpeningBook && winLoss <= 14.0) {
+  // Opening book (Kitap): covers classical lines and sound/sharp gambits inside ECO
+  if (isOpeningBook && winLoss <= rules.bookMaxLoss) {
     return {
       classification: 'book',
       winProbBefore,
       winProbAfter,
       winLoss,
+      classificationReason: `ECO açılış teorisi içinde (kayıp %${winLoss.toFixed(1)})`,
     }
   }
 
-  // Brilliant (!!): genuine piece sacrifice that stays best/near-best
+  // Brilliant (!!): genuine piece sacrifice that stays best/near-best (ELO-independent)
   const isMateAfter =
     scoreAfter.type === 'mate' &&
     ((color === 'w' && scoreAfter.value > 0) ||
       (color === 'b' && scoreAfter.value < 0))
   if (
-    (playedUci === bestMoveUci || winLoss <= 3.0) &&
+    (playedUci === bestMoveUci || winLoss <= rules.brilliantMaxLoss) &&
     detectGenuineSacrifice(move, fenAfter, winProbBefore, winProbAfter, isMateAfter)
   ) {
     return {
@@ -147,73 +162,129 @@ export function classifyMove(params: ClassifyParams): {
       winProbBefore,
       winProbAfter,
       winLoss,
+      classificationReason: `Gerçek taş fedası • Konum korunuyor (kayıp %${winLoss.toFixed(1)})`,
     }
   }
 
-  // Check gap between 1st and 2nd best engine move for Great (!) (skip obvious recaptures)
-  const line1 = evalBefore.lines[0]
-  const line2 = evalBefore.lines[1]
-  const isEngineTop = playedUci === bestMoveUci || winLoss <= 0.7
-
-  if (isEngineTop && !isRecapture && line1 && line2) {
-    const wp1 = scoreToWinProbForColor(line1.score, color)
-    const wp2 = scoreToWinProbForColor(line2.score, color)
-    const secondGap = wp1 - wp2
-    if (secondGap >= 14 && wp1 >= 38 && wp2 <= 65) {
-      return {
-        classification: 'great',
-        winProbBefore,
-        winProbAfter,
-        winLoss,
-      }
+  // Great (!): clear gap between 1st and 2nd engine choice (skip routine recaptures)
+  const isEngineTop = playedUci === bestMoveUci || winLoss <= Math.max(0.7, rules.bestMaxLoss)
+  if (
+    isEngineTop &&
+    !isRecapture &&
+    line1 &&
+    line2 &&
+    secondGap >= rules.greatMinSecondGap &&
+    wp1 >= 38 &&
+    wp2 <= 65
+  ) {
+    return {
+      classification: 'great',
+      winProbBefore,
+      winProbAfter,
+      winLoss,
+      classificationReason: `Tek güçlü yol • 2. seçenekten +%${secondGap.toFixed(1)} daha iyi`,
     }
   }
 
-  if (playedUci === bestMoveUci || winLoss <= 0.6) {
+  if (playedUci === bestMoveUci || winLoss <= rules.bestMaxLoss) {
     return {
       classification: 'best',
       winProbBefore,
       winProbAfter,
       winLoss,
+      classificationReason:
+        playedUci === bestMoveUci
+          ? 'Motorun 1. önerisi (%0.0 kayıp)'
+          : `En iyiye eşdeğer (%${winLoss.toFixed(1)} kayıp ≤ %${rules.bestMaxLoss})`,
     }
   }
 
-  // Miss (✕): opponent blundered or left a huge winning opportunity, and we failed to punish
-  const missedBigChance =
-    (prevClassification === 'blunder' || prevClassification === 'mistake') &&
-    winProbBefore >= 68 &&
-    winLoss >= 12 &&
-    winProbAfter >= 40
-  const missedMate =
+  // Miss (✕): missed forced mate, failed punishment of opponent error, or missed decisive tactical shot
+  const hadForcedMate =
     scoreBefore.type === 'mate' &&
     ((color === 'w' && scoreBefore.value > 0) ||
-      (color === 'b' && scoreBefore.value < 0)) &&
-    scoreAfter.type !== 'mate' &&
-    winLoss >= 9
+      (color === 'b' && scoreBefore.value < 0))
+  const missedMate = hadForcedMate && !isMateAfter && winLoss >= 6.0
 
-  if (missedBigChance || missedMate) {
+  const opponentErrored =
+    prevClassification === 'blunder' ||
+    prevClassification === 'mistake' ||
+    prevClassification === 'miss' ||
+    prevClassification === 'inaccuracy'
+
+  const missedPunishment =
+    opponentErrored &&
+    playedUci !== bestMoveUci &&
+    winProbBefore >= 58 &&
+    winLoss >= rules.missMinLoss &&
+    winProbAfter >= 38
+
+  const missedDecisiveShot =
+    !opponentErrored &&
+    playedUci !== bestMoveUci &&
+    winProbBefore >= 68 &&
+    secondGap >= Math.max(10, rules.greatMinSecondGap - 2) &&
+    winLoss >= rules.missMinLoss + 1.5 &&
+    winProbAfter >= 42
+
+  if (missedMate || missedPunishment || missedDecisiveShot) {
     return {
       classification: 'miss',
       winProbBefore,
       winProbAfter,
       winLoss,
+      classificationReason: missedMate
+        ? `Zorunlu mat devamı kaçırıldı (-%${winLoss.toFixed(1)} kayıp)`
+        : opponentErrored
+          ? `Rakip hatasını cezalandıran hamle kaçırıldı (-%${winLoss.toFixed(1)})`
+          : `Belirleyici taktik fırsat kaçırıldı (-%${winLoss.toFixed(1)})`,
     }
   }
 
-  if (winLoss <= 2.2) {
-    return { classification: 'excellent', winProbBefore, winProbAfter, winLoss }
+  if (winLoss <= rules.excellentMaxLoss) {
+    return {
+      classification: 'excellent',
+      winProbBefore,
+      winProbAfter,
+      winLoss,
+      classificationReason: `Kazanma şansı kaybı %${winLoss.toFixed(1)} (≤ %${rules.excellentMaxLoss})`,
+    }
   }
-  if (winLoss <= 5.5) {
-    return { classification: 'good', winProbBefore, winProbAfter, winLoss }
+  if (winLoss <= rules.goodMaxLoss) {
+    return {
+      classification: 'good',
+      winProbBefore,
+      winProbAfter,
+      winLoss,
+      classificationReason: `Kazanma şansı kaybı %${winLoss.toFixed(1)} (≤ %${rules.goodMaxLoss})`,
+    }
   }
-  if (winLoss <= 11.5) {
-    return { classification: 'inaccuracy', winProbBefore, winProbAfter, winLoss }
+  if (winLoss <= rules.inaccuracyMaxLoss) {
+    return {
+      classification: 'inaccuracy',
+      winProbBefore,
+      winProbAfter,
+      winLoss,
+      classificationReason: `Kazanma şansı -%${winLoss.toFixed(1)} düştü (kusur eşiği ≤ %${rules.inaccuracyMaxLoss})`,
+    }
   }
-  if (winLoss <= 22) {
-    return { classification: 'mistake', winProbBefore, winProbAfter, winLoss }
+  if (winLoss <= rules.mistakeMaxLoss) {
+    return {
+      classification: 'mistake',
+      winProbBefore,
+      winProbAfter,
+      winLoss,
+      classificationReason: `Kazanma şansı -%${winLoss.toFixed(1)} düştü (hata aralığı)`,
+    }
   }
 
-  return { classification: 'blunder', winProbBefore, winProbAfter, winLoss }
+  return {
+    classification: 'blunder',
+    winProbBefore,
+    winProbAfter,
+    winLoss,
+    classificationReason: `Kazanma şansı -%${winLoss.toFixed(1)} çöktü (> %${rules.mistakeMaxLoss})`,
+  }
 }
 
 /**

@@ -421,8 +421,14 @@ export function generateTurkishCoach(input: CoachInput): CoachOutput {
   const problemParts: string[] = []
 
   if (classification === 'miss') {
+    const wasForcedMate =
+      evalBefore.score.type === 'mate' &&
+      ((move.color === 'w' && evalBefore.score.value > 0) ||
+        (move.color === 'b' && evalBefore.score.value < 0))
     problemParts.push(
-      `Rakibin hatasının ardından ortaya çıkan net fırsatı değerlendiremedi.`
+      wasForcedMate
+        ? 'Zorunlu şah mat fırsatı kaçırıldı ve rakibin savunmasına izin verildi.'
+        : 'Rakibin hatasının ardından ortaya çıkan net taktik veya kazanç fırsatı değerlendirilemedi.'
     )
   } else if (hanging) {
     if (hanging.square === move.to) {
