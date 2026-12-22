@@ -1301,18 +1301,6 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setRulesModalOpen(true)}
-              title="Sınıflandırma Kurallarımız"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1e1d1a] hover:bg-[#3a3733] border border-white/10 text-neutral-200 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#81b64c]" />
-              <span className="hidden md:inline">
-                {getProfileLabel(rules.profileId)}
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setActiveTab('import')}
               className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                 activeTab === 'import'
